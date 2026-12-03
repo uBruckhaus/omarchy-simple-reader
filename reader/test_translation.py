@@ -147,6 +147,20 @@ class TranslationReadinessTests(unittest.TestCase):
         with patch('reader.loopback_owned_by_user', return_value=True):
             self.assertTrue(reader.translator_reachable('http://localhost:8080/v1'))
         reader._REACHABLE.clear()
+        # Hand-edited settings: no crash and nothing reported ready.
+        for value in [None, 42, '', 'not a url', 'http://example.org/v1']:
+            self.assertFalse(reader.translator_reachable(value), value)
+
+    def test_remote_translation_server_models_only_on_click(self):
+        subject = SimpleNamespace(settings=dict(DEFAULTS, language='de', translate_to='en', translator='llm', translator_model='',
+                                                translator_endpoint='https://api.example.org/v1', provider='Online'),
+                                  save=Mock(), translator_models_loading=False, refresh_translator_models=Mock())
+        with patch('reader.nllb_ready', return_value=False), patch('reader.translator_reachable', return_value=True):
+            Reader.auto_configure(subject)
+            subject.refresh_translator_models.assert_not_called()
+            subject.settings['translator_endpoint'] = 'http://127.0.0.1:8080/v1'
+            Reader.auto_configure(subject)
+            subject.refresh_translator_models.assert_called_once()
 
 
 if __name__ == '__main__':

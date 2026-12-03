@@ -36,7 +36,7 @@ Ui.BarWidget {
   property bool reading: false
   property string status: "Off"
   // Status and voice/endpoint text come from files and servers: never markup in the tooltip.
-  function plain(text) { return String(text || "").replace(/[<>&\u0000-\u001f\u007f]+/g, " ").trim() }
+  function plain(text) { return String(text || "").replace(/[<>&\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300) }
   property color green: "#66c98b"
   // A reader from before the watch command answers one request per connection;
   // ask it with "status" every 10 s, and retry "watch" about once a minute in

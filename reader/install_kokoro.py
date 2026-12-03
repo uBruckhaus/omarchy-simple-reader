@@ -13,6 +13,19 @@ from languages import JAPANESE_MODULES, KOKORO, kokoro_family
 import lock_install
 
 
+def atomic_write(path, text):
+    """Replace a small file atomically through a fresh private temp file (O_EXCL, 0600),
+    never through a fixed .tmp name that could be a symlink or shared by two writers."""
+    path = Path(path)
+    fd, temp = tempfile.mkstemp(prefix='.' + path.name + '-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            output.write(text)
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
 STANDARD = 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/'
 GERMAN_REVISION = 'a1cba7fbf0e72fbae38f0a3a48ce0dc8e6077804'
 GERMAN = 'https://huggingface.co/Godelaune/Kokoro-82M-ONNX-German-Martin/resolve/' + GERMAN_REVISION + '/'
@@ -85,10 +98,7 @@ def install(language, progress=None, check_only=False):
     def report(message):
         print(message, flush=True)
         if progress:
-            path = Path(progress)
-            temp = path.with_suffix('.tmp')
-            temp.write_text(json.dumps({'message': message}))
-            temp.replace(path)
+            atomic_write(progress, json.dumps({'message': message}))
     dependencies = (lock_install.verified(sys.prefix, 'base') and
                     all(importlib.util.find_spec(name) for name in ('kokoro_onnx', 'soundfile', 'onnxruntime')))
     japanese_ready = (lock_install.verified(sys.prefix, 'japanese') and

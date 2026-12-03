@@ -157,6 +157,26 @@ class SetupTests(unittest.TestCase):
                 bridge.request({'command': 'setup', 'language': '--bad-option'})
             spawn.assert_not_called()
 
+    def test_setup_pid_needs_recorded_start_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            process = Path(folder) / '4242'
+            process.mkdir()
+            (process / 'cmdline').write_bytes(b'/usr/bin/python3\0' + str(setup.ROOT / 'setup_backend.py').encode() + b'\0--language\0en\0')
+            (process / 'stat').write_text('4242 (python3 a) S ' + ' '.join(['0'] * 18) + ' 777 0 0\n')
+            (process / 'exe').symlink_to('/usr/bin/python3.14')
+            self.assertEqual(setup.process_start(4242, folder), 777)
+            self.assertTrue(setup.setup_pid(4242, 777, folder))
+            self.assertFalse(setup.setup_pid(4242, 778, folder))  # pid reused by a later process
+            self.assertFalse(setup.setup_pid(4242, None, folder))  # no recorded start time
+            (process / 'exe').unlink()
+            (process / 'exe').symlink_to('/usr/bin/nvim')
+            self.assertFalse(setup.setup_pid(4242, 777, folder))  # an editor with the script open
+
+    def test_non_object_requests_are_errors(self):
+        for payload in ([], None, {'command': []}, {'command': 7}):
+            with self.assertRaises(ValueError):
+                bridge.request(payload)
+
     def test_package_transaction_cannot_be_cancelled(self):
         with patch.object(bridge, 'setup_state', return_value={'busy': True, 'phase': 'packages'}), patch('bridge.os.kill') as kill:
             with self.assertRaisesRegex(ValueError, 'transaction'):

@@ -118,8 +118,10 @@ def readiness(language):
 
 
 def request(payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Invalid request')
     command = payload.get('command', 'status')
-    if command not in COMMANDS:
+    if not isinstance(command, str) or command not in COMMANDS:
         raise ValueError('Unknown command')
     if command == 'paste':
         return read_clipboard()
@@ -160,7 +162,7 @@ def request(payload):
     elif command == 'cancel-setup':
         if setup.get('busy') and setup.get('phase') == 'packages':
             raise ValueError('Wait for the package transaction to finish before cancelling.')
-        if setup.get('busy') and setup_pid(setup.get('pid')):
+        if setup.get('busy') and setup_pid(setup.get('pid'), setup.get('start')):
             os.kill(setup['pid'], signal.SIGTERM)
     elif command != 'status' and setup.get('busy'):
         raise ValueError('Wait for setup to finish before reading or changing settings.')
@@ -191,5 +193,5 @@ if __name__ == '__main__':
     os.umask(0o077)
     try:
         print(json.dumps(request(json.loads(sys.stdin.readline()))))
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
         print(json.dumps({'error': str(error)}))

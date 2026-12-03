@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from highlighting import HighlightOverlay, chunk_rectangles, visible_ocr
@@ -145,6 +146,24 @@ def available_voices(language=None, settings=None):
     return result
 
 
+def kill_stray_players(proc='/proc'):
+    """SIGKILL mpv processes of this user that still serve the reader's mpv socket (a player
+    left over from a crashed reader). Only a process started as mpv whose argument list has
+    exactly the reader's --input-ipc-server argument is killed; no pattern matching."""
+    wanted = f'--input-ipc-server={RUNTIME / "mpv.sock"}'.encode()
+    for entry in Path(proc).iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            argv = (entry / 'cmdline').read_bytes().split(b'\0')
+            if os.path.basename(argv[0]) == b'mpv' and wanted in argv[1:]:
+                os.kill(int(entry.name), signal.SIGKILL)
+        except (OSError, ValueError):
+            continue
+
+
 def plain_text(text, limit=300):
     """Notification daemons render markup, so drop markup and control characters."""
     return re.sub(r'[<>&\x00-\x1f\x7f]+', ' ', str(text)).strip()[:limit]
@@ -170,6 +189,15 @@ def ocr_languages():
 _REACHABLE = {}
 
 
+def local_endpoint(endpoint):
+    """Whether an endpoint is a loopback (this machine's) server."""
+    import urllib.parse
+    try:
+        return bool(loopback_addresses(urllib.parse.urlsplit(str(endpoint)).hostname))
+    except ValueError:
+        return False
+
+
 def translator_reachable(endpoint):
     """Whether a local translation server of this user listens (cached 5 s). It is not
     connected to: the socket table shows the listener and its owner, so another user's
@@ -177,9 +205,9 @@ def translator_reachable(endpoint):
     not probed here; Test translation and reading report their errors."""
     import urllib.parse
     try:
-        url = urllib.parse.urlsplit(endpoint)
+        url = urllib.parse.urlsplit(endpoint_url(endpoint))
         key = (url.hostname, endpoint_port(url))
-    except ValueError:
+    except (ValueError, TypeError, AttributeError):
         return False
     if not loopback_addresses(url.hostname):
         return True
@@ -697,9 +725,13 @@ class Reader(QObject):
 
     def save(self):
         CONFIG.parent.mkdir(parents=True, exist_ok=True)
-        temp = CONFIG.with_suffix('.tmp')
-        temp.write_text(json.dumps(getattr(self, 'preview_original', None) or self.settings, indent=2) + '\n')
-        temp.replace(CONFIG)
+        fd, temp = tempfile.mkstemp(prefix='.settings-', dir=CONFIG.parent)
+        try:
+            with os.fdopen(fd, 'w') as output:
+                output.write(json.dumps(getattr(self, 'preview_original', None) or self.settings, indent=2) + '\n')
+            os.replace(temp, CONFIG)
+        finally:
+            Path(temp).unlink(missing_ok=True)
 
     def readiness_checks(self):
         """What must be in place before reading can start. Each failed check names one
@@ -739,7 +771,8 @@ class Reader(QObject):
             if nllb_ready():
                 self.settings['translator'] = 'nllb'
                 self.save()
-            elif translator_reachable(self.settings['translator_endpoint']) and not getattr(self, 'translator_models_loading', True):
+            elif (local_endpoint(self.settings['translator_endpoint']) and translator_reachable(self.settings['translator_endpoint'])
+                  and not getattr(self, 'translator_models_loading', True)):  # remote servers only on a click
                 self.refresh_translator_models()  # picks the first model when it answers
         if self.settings.get('provider', 'Local') != 'Local':
             return
@@ -876,8 +909,7 @@ class Reader(QObject):
         # Cancelled OCR callbacks cannot clear this flag themselves.
         self.scanning = False
         try:
-            subprocess.run(['pkill', '-9', '-u', str(os.getuid()), '-f', str(RUNTIME / 'mpv.sock')],
-                           stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            kill_stray_players()
         except Exception:
             pass
         self.player = None
@@ -1925,7 +1957,7 @@ class Reader(QObject):
             self.read_again()
 
     def configure_token(self, token, remember):
-        if not isinstance(token, str) or '\n' in token or '\r' in token or not isinstance(remember, bool):
+        if not isinstance(token, str) or '\n' in token or '\r' in token or len(token) > 16384 or not isinstance(remember, bool):
             raise ValueError('Invalid token settings')
         store_token(CONFIG.with_name('speech-credentials.json'), self.settings['online_endpoint'], token, remember)
         self.online_token = token
@@ -1947,7 +1979,7 @@ class Reader(QObject):
                 self.provider_status = err.strip() or 'Model discovery failed; enter a model ID manually.'
                 return
             try:
-                self.online_models = json.loads(out)['models']
+                self.online_models = json.loads(out)['models'][:200]
                 self.provider_status = 'Models refreshed. Select a speech model; chat models cannot generate audio.'
             except (ValueError, KeyError, TypeError):
                 self.provider_status = 'Cannot read provider model list.'

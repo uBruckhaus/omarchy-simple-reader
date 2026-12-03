@@ -3,6 +3,8 @@ import bisect
 import csv
 import io
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess
@@ -111,9 +113,13 @@ class HighlightOverlay(QObject):
         if payload == self.last_payload:
             return
         try:
-            temp = self.path.with_suffix('.tmp')
-            temp.write_text(payload)
-            temp.replace(self.path)
+            fd, temp = tempfile.mkstemp(prefix='.highlight-', dir=self.path.parent)
+            try:
+                with os.fdopen(fd, 'w') as output:
+                    output.write(payload)
+                os.replace(temp, self.path)
+            finally:
+                Path(temp).unlink(missing_ok=True)
         except OSError:
             return  # Highlight failure must never interrupt narration.
         self.last_payload = payload

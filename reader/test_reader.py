@@ -11,6 +11,24 @@ class ReaderTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QGuiApplication.instance() or QGuiApplication(['test'])
 
+    def test_only_the_readers_own_mpv_is_killed(self):
+        import os, tempfile
+        from pathlib import Path
+        import reader
+        ipc = f'--input-ipc-server={reader.RUNTIME / "mpv.sock"}'.encode()
+        with tempfile.TemporaryDirectory() as folder:
+            for pid, argv in [(101, [b'mpv', b'--no-video', ipc, b'/tmp/a.wav']),
+                              (102, [b'/usr/bin/mpv', ipc]),
+                              (103, [b'nvim', ipc]),  # mentions the socket, is no player
+                              (104, [b'mpv', ipc + b'x']),  # similar, not the same argument
+                              (105, [b'mpv', b'--input-ipc-server=/run/user/1000/kindle-readerXmpv.sock'])]:
+                (Path(folder) / str(pid)).mkdir()
+                (Path(folder) / str(pid) / 'cmdline').write_bytes(b'\0'.join(argv) + b'\0')
+            (Path(folder) / 'self').mkdir()
+            with patch('reader.os.kill') as kill:
+                reader.kill_stray_players(folder)
+            self.assertEqual(sorted(c.args[0] for c in kill.call_args_list), [101, 102])
+
     def test_book_words_preserved(self):
 
         original = '21.46:08,188s Verdacht auf Reproiden-Ausbruch im\nRegenwaldgebiet.\n\n»Nate?«, fragte er. Das ist nicht die Venus.'
@@ -97,8 +115,9 @@ class ReaderTests(unittest.TestCase):
         subject = SimpleNamespace(
             epoch=0, scanning=True, overlay=Mock(), mpv_command=Mock(),
             speech_tasks=set(), tasks={task})
-        with patch('reader.subprocess.run'):
+        with patch('reader.kill_stray_players') as kill:
             Reader.stop_speech(subject)
+        kill.assert_called_once()
         self.assertFalse(subject.scanning)
         task.cancel.assert_called_once()
 
@@ -575,7 +594,7 @@ class InstallCancelTests(unittest.TestCase):
         from reader import Reader
         subject = SimpleNamespace(install_task=Mock(), installing_kokoro=True, kokoro_checking=True, models_loading=False,
                                   epoch=1, overlay=Mock(), mpv_command=Mock(), speech_tasks=set(), tasks=set())
-        with patch('reader.subprocess.run'):
+        with patch('reader.kill_stray_players'):
             try:
                 Reader.stop_speech(subject)
             except AttributeError:

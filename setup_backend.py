@@ -58,20 +58,33 @@ def runtime_ready():
 def setup_state():
     try:
         state = json.loads(PROGRESS.read_text())
-        if state.get('busy') and not setup_pid(state.get('pid')):
+        if state.get('busy') and not setup_pid(state.get('pid'), state.get('start')):
             return dict(busy=False, message='Setup was interrupted. Retry setup.', phase='error')
         return state
     except (OSError, ValueError, TypeError):
         return dict(busy=False, message='', phase='idle')
 
 
-def setup_pid(pid):
-    if not isinstance(pid, int) or pid <= 1:
+def process_start(pid, proc='/proc'):
+    """Start time of a process in clock ticks since boot (/proc/<pid>/stat field 22), or None."""
+    try:
+        stat = (Path(proc) / str(pid) / 'stat').read_text()
+        return int(stat[stat.rindex(')') + 2:].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def setup_pid(pid, start=None, proc='/proc'):
+    """Whether pid is still the setup run that wrote the progress file: this user's Python
+    running this setup_backend.py, started at the recorded time (a reused pid fails)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or not isinstance(start, int):
         return False
     try:
-        process = Path('/proc') / str(pid)
+        process = Path(proc) / str(pid)
         argv = (process / 'cmdline').read_bytes().split(b'\0')
-        return process.stat().st_uid == os.getuid() and str(ROOT / 'setup_backend.py').encode() in argv
+        return (process.stat().st_uid == os.getuid() and str(ROOT / 'setup_backend.py').encode() in argv
+                and Path(os.readlink(process / 'exe')).name.startswith('python')
+                and process_start(pid, proc) == start)
     except OSError:
         return False
 
@@ -83,7 +96,8 @@ def report(message, stage=None, busy=True):
     DATA.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix='.setup-', dir=DATA)
     with os.fdopen(fd, 'w') as output:
-        json.dump(dict(message=message, phase=phase, busy=busy, pid=os.getpid()), output)
+        json.dump(dict(message=message, phase=phase, busy=busy, pid=os.getpid(),
+                       start=process_start(os.getpid())), output)
     os.replace(name, PROGRESS)
     print(message, flush=True)
 

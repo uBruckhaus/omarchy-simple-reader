@@ -53,6 +53,11 @@ class ProviderTests(unittest.TestCase):
     def test_models_endpoint_accepts_custom_model_ids(self):
         with patch('online_provider.api_request', return_value=b'{"data":[{"id":"custom-speech"},{"id":"custom-speech"}]}'):
             self.assertEqual(list_models('https://provider.test',''), ['custom-speech'])
+        many = json.dumps({'data': [{'id': f'model-{i:04d}'} for i in range(500)] + [{'id': 'x' * 300}]}).encode()
+        with patch('online_provider.api_request', return_value=many):
+            models = list_models('https://provider.test', '')
+        self.assertEqual(len(models), 200)
+        self.assertNotIn('x' * 300, models)
 
     def test_authentication_is_header_only_and_api_path_is_normalized(self):
         with patch('online_provider.urllib.request.build_opener') as build:
@@ -90,6 +95,14 @@ class ProviderTests(unittest.TestCase):
             self.assertFalse(loopback_owned_by_user('127.0.0.1', 8080, folder, uid=1000))
             self.write_proc(folder, tcp6=[('0000000000000000FFFF00000100007F:1F90', v6_any, '0A', 1000)])
             self.assertTrue(loopback_owned_by_user('127.0.0.1', 8080, folder, uid=1000))
+            # 0.0.0.0 takes IPv4 connections only: it neither serves nor vetoes ::1.
+            self.write_proc(folder, [('00000000:1F90', v4_any, '0A', 1000)])
+            self.assertTrue(loopback_owned_by_user('127.0.0.1', 8080, folder, uid=1000))
+            self.assertFalse(loopback_owned_by_user('::1', 8080, folder, uid=1000))
+            self.write_proc(folder, [('00000000:1F90', v4_any, '0A', 0)],
+                            [('00000000000000000000000001000000:1F90', v6_any, '0A', 1000)])
+            self.assertTrue(loopback_owned_by_user('::1', 8080, folder, uid=1000))
+            self.assertFalse(loopback_owned_by_user('localhost', 8080, folder, uid=1000))
         self.assertFalse(loopback_owned_by_user('127.0.0.1', 8080, '/nonexistent', uid=1000))
 
     def test_loopback_requests_skip_proxies_and_unverified_servers(self):

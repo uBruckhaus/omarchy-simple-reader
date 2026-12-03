@@ -84,8 +84,10 @@ def loopback_owned_by_user(host, port, proc_net='/proc/net', uid=None):
     wanted = set(loopback_addresses(host))
     if not wanted:
         return False
+    # :: (dual-stack) accepts IPv4 and IPv6 connections, 0.0.0.0 only IPv4 ones.
+    wanted |= {w for w in WILDCARDS if w.version == 6 or any(a.version == 4 for a in wanted)}
     owners = {owner for local, _, state, owner in _socket_rows(proc_net)
-              if state == '0A' and local[1] == port and local[0] in wanted | WILDCARDS}
+              if state == '0A' and local[1] == port and local[0] in wanted}
     return owners == {uid}
 
 
@@ -219,7 +221,8 @@ def list_models(endpoint, token):
     data = json.loads(api_request(endpoint, '/models', token, limit=2 * 1024 * 1024))
     if not isinstance(data, dict) or not isinstance(data.get('data', []), list):
         raise ValueError('Provider returned no model list')
-    return sorted({item['id'] for item in data.get('data', []) if isinstance(item, dict) and isinstance(item.get('id'), str)})
+    return sorted({item['id'] for item in data.get('data', [])
+                   if isinstance(item, dict) and isinstance(item.get('id'), str) and len(item['id']) <= 256})[:200]
 
 
 def synthesize(config, token, text, output):

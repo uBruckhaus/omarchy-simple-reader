@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from install_kokoro import download_asset
+from install_kokoro import atomic_write, download_asset
 import lock_install
 from translator import MODEL_DIR, nllb_ready
 
@@ -26,10 +26,7 @@ def install(progress=None):
     def report(message):
         print(message, flush=True)
         if progress:
-            path = Path(progress)
-            temp = path.with_suffix('.tmp')
-            temp.write_text(json.dumps({'message': message}))
-            temp.replace(path)
+            atomic_write(progress, json.dumps({'message': message}))
     if not lock_install.verified(sys.prefix, 'base'):
         # Only a runtime setup built from the current lock may run pip or the translator.
         raise RuntimeError('The reader runtime needs repair: choose Set up reader runtime first.')
