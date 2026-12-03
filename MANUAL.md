@@ -107,7 +107,9 @@ languages work.
    Use an instruct/chat model; 2–4B models (Gemma, Qwen, Llama) translate well
    enough for reading along, larger ones read more naturally. **Refresh models**
    lists what the server offers. A token is needed only for servers that require
-   one; a remote server must use HTTPS and receives the recognized text.
+   one; a remote server must use HTTPS and receives the recognized text. A local server
+   must run under your own user (`ollama serve`, not the system `ollama` service), or
+   nothing is sent.
 
    **B. Offline NLLB-200.** **Install offline translator** downloads Meta's NLLB-200
    1.3B model (OpenNMT CTranslate2 conversion, about 1.4 GB, SHA256-verified) and a
@@ -122,7 +124,7 @@ with the server's message; turn translation off to read in the text language aga
 
 ## Online speech providers
 
-Open **Add / manage speech providers… → Speech server**, enter an HTTPS endpoint, choose or enter a speech model ID and voice ID, then enter an API key/bearer token if needed, **Test provider voice**, and **Use provider**. **Refresh models** is optional; enter the model manually when discovery is unavailable. The provider must support the [OpenAI-compatible speech request](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) at `/v1/audio/speech` with WAV output. Model discovery can also list chat models, so select a speech-capable model. HTTP is allowed only on loopback for local compatible servers.
+Open **Add / manage speech providers… → Speech server**, enter an HTTPS endpoint, choose or enter a speech model ID and voice ID, then enter an API key/bearer token if needed, **Test provider voice**, and **Use provider**. **Refresh models** is optional; enter the model manually when discovery is unavailable. The provider must support the [OpenAI-compatible speech request](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) at `/v1/audio/speech` with WAV output. Model discovery can also list chat models, so select a speech-capable model. HTTP is allowed only on loopback for local compatible servers; such a server must run under your own user, or nothing is sent.
 
 OCR stays local. Online speech sends the text being read to the selected provider and can incur provider charges. Requests occur after ▶ Start or Test voice. Tokens remain in reader memory unless **Remember token on this device** is selected. Saved tokens are owner-only plaintext at `~/.config/kindle-reader/speech-credentials.json`, bound to the configured endpoint; they are not included in status responses, shell.json or process arguments. Clear token removes the stored token. Closing the popup leaves narration running; Stop cancels speech requests and playback.
 

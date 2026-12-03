@@ -93,7 +93,9 @@ Nothing is installed when the plugin is added. Setup runs only when you press **
   (`rhasspy/piper-voices`) and, only if you choose it, the offline translator
   (`OpenNMT/nllb-200-distilled-1.3B-ct2-int8`, CC-BY-NC 4.0, non-commercial use only).
 - **Network while reading**: none by default. Only a speech or translation server you configure is
-  contacted (HTTPS, or HTTP on this computer only); it receives the recognized text.
+  contacted (HTTPS, or HTTP on this computer only); it receives the recognized text. A server on
+  this computer is contacted without proxies and only after the kernel's socket table shows that
+  it runs under your user; otherwise nothing is sent (no text, no token).
 
 
 
@@ -153,7 +155,7 @@ steps for each server.
 
 ## Online speech providers
 
-Under **Add / manage speech providers…**, choose **Speech server**, enter an HTTPS endpoint, choose or enter a speech model ID and voice ID, enter an API key/bearer token if required, then **Test provider voice → Use provider**. **Refresh models** is optional; enter the model manually when discovery is unavailable. The provider must support the [OpenAI-compatible speech request](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) at `/v1/audio/speech` with WAV output. Model discovery can also list chat models, so select a speech-capable model. HTTP is allowed only on loopback for local compatible servers.
+Under **Add / manage speech providers…**, choose **Speech server**, enter an HTTPS endpoint, choose or enter a speech model ID and voice ID, enter an API key/bearer token if required, then **Test provider voice → Use provider**. **Refresh models** is optional; enter the model manually when discovery is unavailable. The provider must support the [OpenAI-compatible speech request](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) at `/v1/audio/speech` with WAV output. Model discovery can also list chat models, so select a speech-capable model. HTTP is allowed only on loopback for local compatible servers; such a server must run under your own user (not as a system service user), or nothing is sent.
 
 OCR stays local. Online speech sends the text being read to the selected provider and can incur provider charges. Requests occur after ▶ Start or Test voice. Tokens remain in reader memory unless **Remember token on this device** is selected. Saved tokens are owner-only plaintext at `~/.config/kindle-reader/speech-credentials.json`, bound to the configured endpoint; they are not included in status responses, shell.json or process arguments. Clear token removes the stored token. Closing the popup leaves narration running; Stop cancels speech requests and playback.
 
