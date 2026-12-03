@@ -35,6 +35,8 @@ Ui.BarWidget {
   // Reading (or paused): the icon turns the theme's green.
   property bool reading: false
   property string status: "Off"
+  // Status and voice/endpoint text come from files and servers: never markup in the tooltip.
+  function plain(text) { return String(text || "").replace(/[<>&\u0000-\u001f\u007f]+/g, " ").trim() }
   property color green: "#66c98b"
   // A reader from before the watch command answers one request per connection;
   // ask it with "status" every 10 s, and retry "watch" about once a minute in
@@ -103,7 +105,7 @@ Ui.BarWidget {
     text: ""
     active: root.reading
     activeColor: root.green
-    tooltipText: "Screen Narrator · " + (panel.state.status || root.status) + "\n" + panel.providerSummary + "\nClick: reading controls · Right-click: " + (root.reading ? "stop" : "start") + " reading"
+    tooltipText: "Screen Narrator · " + root.plain(panel.state.status || root.status) + "\n" + panel.providerSummary.split("\n").map(root.plain).join("\n") + "\nClick: reading controls · Right-click: " + (root.reading ? "stop" : "start") + " reading"
     onPressed: function(button) {
       if (button === Qt.RightButton) panel.request({command: "toggle"})
       else panel.toggle()

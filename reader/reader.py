@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from highlighting import HighlightOverlay, chunk_rectangles, visible_ocr
 from settings_ui import build_settings_layout, section_heading
-from online_provider import endpoint_url, saved_token, store_token
+from online_provider import endpoint_port, endpoint_url, loopback_addresses, loopback_owned_by_user, saved_token, store_token
 from speech_worker import SpeechWorker
 from engine_config import PATH_KEYS, normalize_path, engine_files, engine_ready
 from kokoro_updates import model_paths
@@ -171,20 +171,21 @@ _REACHABLE = {}
 
 
 def translator_reachable(endpoint):
-    """Whether a local translation server accepts connections (cached 5 s). Remote HTTPS
-    servers are not probed here; Test translation and reading report their errors."""
+    """Whether a local translation server of this user listens (cached 5 s). It is not
+    connected to: the socket table shows the listener and its owner, so another user's
+    server on that port is never contacted or reported ready. Remote HTTPS servers are
+    not probed here; Test translation and reading report their errors."""
     import urllib.parse
-    url = urllib.parse.urlsplit(endpoint)
-    if url.hostname not in ('127.0.0.1', 'localhost', '::1'):
+    try:
+        url = urllib.parse.urlsplit(endpoint)
+        key = (url.hostname, endpoint_port(url))
+    except ValueError:
+        return False
+    if not loopback_addresses(url.hostname):
         return True
-    key = (url.hostname, url.port or (443 if url.scheme == 'https' else 80))
     checked, ok = _REACHABLE.get(key, (0.0, False))
     if time.monotonic() - checked > 5:
-        try:
-            with socket.create_connection(key, timeout=0.3):
-                ok = True
-        except OSError:
-            ok = False
+        ok = loopback_owned_by_user(*key)
         _REACHABLE[key] = (time.monotonic(), ok)
     return ok
 
@@ -284,7 +285,7 @@ def desktop_notify(summary, body='', icon=None, timeout=None, level='info'):
         args += ['-i', icon]
     if timeout:
         args += ['-t', str(timeout)]
-    args.append(plain_text(summary))
+    args += ['--', plain_text(summary)]
     if body:
         args.append(plain_text(body))
     subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -841,7 +842,8 @@ class Reader(QObject):
             area_info = f' [Kindle: {round(rw*100)}%×{round(rh*100)}%]'
         elif self.custom_area:
             area_info = f' [Area: {self.custom_area[2]}×{self.custom_area[3]}]'
-        self.tray.setToolTip(f'Screen Narrator — {self.status}{area_info}\n{VOICES[self.settings["voice"]][0]} · {self.settings["speed"]:g}×')
+        self.tray.setToolTip(f'Screen Narrator — {plain_text(self.status)}{area_info}\n'
+                             f'{plain_text(VOICES[self.settings["voice"]][0])} · {self.settings["speed"]:g}×')
 
     def fail(self, message):
         print(message, file=sys.stderr, flush=True)
@@ -2127,6 +2129,8 @@ class Reader(QObject):
         keep = False
         try:
             request = json.loads(bytes(client.readLine()))
+            if not isinstance(request, dict):
+                raise TypeError('A request is a JSON object')
             keep = request.get('keep') is True
             command = request['command']
             if command == 'watch':

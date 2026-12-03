@@ -1,45 +1,66 @@
 """OpenAI-compatible online speech, with private optional credentials."""
+import http.client
 import ipaddress
 import json
 import os
+import socket
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 
-LOOPBACK = {'127.0.0.1': ['127.0.0.1'], 'localhost': ['127.0.0.1', '::1'], '::1': ['::1']}
+WILDCARDS = {ipaddress.ip_address('0.0.0.0'), ipaddress.ip_address('::')}
+
+
+def _unmapped(address):
+    return getattr(address, 'ipv4_mapped', None) or address
+
+
+def loopback_addresses(host):
+    """The loopback IPs a host name stands for; [] when it is not a loopback host."""
+    host = (host or '').lower()
+    if host.rstrip('.') == 'localhost':
+        return [ipaddress.ip_address('127.0.0.1'), ipaddress.ip_address('::1')]
+    try:
+        address = _unmapped(ipaddress.ip_address(host))
+    except ValueError:
+        return []
+    return [address] if address.is_loopback else []
 
 
 def endpoint_url(endpoint):
     url = urllib.parse.urlsplit(str(endpoint).strip().rstrip('/'))
     if not url.hostname or url.username or url.password or url.query or url.fragment:
         raise ValueError('Enter a provider base URL without credentials, query or fragment')
-    if url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in LOOPBACK):
+    try:
+        port = url.port
+    except ValueError:
+        port = -1
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError('Enter a port between 1 and 65535')
+    if url.scheme != 'https' and not (url.scheme == 'http' and loopback_addresses(url.hostname)):
         raise ValueError('Use HTTPS for remote providers')
     return urllib.parse.urlunsplit(url)
 
 
+def endpoint_port(url):
+    return url.port if url.port is not None else (443 if url.scheme == 'https' else 80)
+
+
 def _proc_address(text):
     """Address column of /proc/net/tcp{,6}: 32-bit words in host byte order."""
-    raw = bytes.fromhex(text)
+    address, port = text.split(':')
+    raw = bytes.fromhex(address)
     raw = b''.join(raw[i:i + 4][::-1] if sys.byteorder == 'little' else raw[i:i + 4] for i in range(0, len(raw), 4))
-    address = ipaddress.ip_address(raw)
-    return getattr(address, 'ipv4_mapped', None) or address
+    return _unmapped(ipaddress.ip_address(raw)), int(port, 16)
 
 
-def loopback_owned_by_user(host, port, proc_net='/proc/net', uid=None):
-    """True when every socket listening for host:port belongs to this user, and there is one.
-
-    Checked before text or a token goes to a local provider, so another local user's
-    listener on that port never receives them. The kernel's socket table records the
-    owner uid of each listening socket; wildcard listeners (0.0.0.0, ::) count too."""
-    uid = os.getuid() if uid is None else uid
-    wanted = {ipaddress.ip_address(a) for a in LOOPBACK[host]}
-    wanted |= {ipaddress.ip_address('0.0.0.0'), ipaddress.ip_address('::')}
-    owners = set()
+def _socket_rows(proc_net):
+    """(local, remote, state, uid) of every TCP socket in the kernel's tables."""
     for name in ('tcp', 'tcp6'):
         try:
             lines = (Path(proc_net) / name).read_text().splitlines()[1:]
@@ -48,12 +69,89 @@ def loopback_owned_by_user(host, port, proc_net='/proc/net', uid=None):
         for line in lines:
             fields = line.split()
             try:
-                address, local_port = fields[1].split(':')
-                if fields[3] == '0A' and int(local_port, 16) == port and _proc_address(address) in wanted:
-                    owners.add(int(fields[7]))
+                yield _proc_address(fields[1]), _proc_address(fields[2]), fields[3], int(fields[7])
             except (IndexError, ValueError):
                 continue
+
+
+def loopback_owned_by_user(host, port, proc_net='/proc/net', uid=None):
+    """True when every socket listening for host:port belongs to this user, and there is one.
+
+    The cheap check before connecting: another local user's listener on that port is never
+    contacted. The kernel's socket table records the owner uid of each socket; wildcard
+    listeners (0.0.0.0, ::) count too."""
+    uid = os.getuid() if uid is None else uid
+    wanted = set(loopback_addresses(host))
+    if not wanted:
+        return False
+    owners = {owner for local, _, state, owner in _socket_rows(proc_net)
+              if state == '0A' and local[1] == port and local[0] in wanted | WILDCARDS}
     return owners == {uid}
+
+
+def connection_owned_by_user(local, peer, proc_net='/proc/net', uid=None):
+    """True when the server end of this loopback TCP connection belongs to this user.
+
+    local and peer are our socket's (ip, port). The server's row in the socket table has
+    them swapped (its local address is our peer) and records the server socket's owner."""
+    uid = os.getuid() if uid is None else uid
+    ours = (_unmapped(ipaddress.ip_address(local[0])), local[1])
+    theirs = (_unmapped(ipaddress.ip_address(peer[0])), peer[1])
+    if not theirs[0].is_loopback:
+        return False
+    return any(row_local == theirs and row_remote == ours and state == '01' and owner == uid
+               for row_local, row_remote, state, owner in _socket_rows(proc_net))
+
+
+def not_sent(where):
+    return ValueError(f'Nothing sent: no server of yours listens on {where}. '
+                      'Start your local provider under your own user, or check the endpoint.')
+
+
+def connect_owned(address, timeout, source_address=None):
+    """socket.create_connection for loopback providers: only to loopback IPs, and the
+    connected socket is handed to HTTP only when this user owns the server's end."""
+    host, port = address
+    error = OSError(f'{host} is not a loopback address')
+    for ip in loopback_addresses(host):
+        try:
+            sock = socket.create_connection((str(ip), port), timeout)
+        except OSError as failure:
+            error = failure
+            continue
+        try:
+            for _ in range(5):  # the server's row appears with the handshake; a short grace
+                if connection_owned_by_user(sock.getsockname()[:2], sock.getpeername()[:2]):
+                    return sock
+                time.sleep(0.01)
+        except BaseException:
+            sock.close()
+            raise
+        sock.close()
+        raise not_sent(f'{host}:{port}')
+    raise error
+
+
+class OwnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = connect_owned
+
+
+class OwnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = connect_owned
+
+
+class OwnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(OwnedHTTPConnection, req)
+
+
+class OwnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(OwnedHTTPSConnection, req, context=self._context)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -73,13 +171,13 @@ def api_request(endpoint, path, token, payload=None, limit=32 * 1024 * 1024, tim
     request = urllib.request.Request(base + path, headers=headers,
                                      data=json.dumps(payload).encode() if payload is not None else None)
     url = urllib.parse.urlsplit(base)
-    handlers = [NoRedirect()]  # no redirects at all: the verified endpoint is the only one contacted
-    if url.hostname in LOOPBACK:
-        # Local providers: never through an environment proxy, and only to this user's own server.
-        handlers.append(urllib.request.ProxyHandler({}))
-        if not loopback_owned_by_user(url.hostname, url.port or (443 if url.scheme == 'https' else 80)):
-            raise ValueError(f'Nothing sent: no server of yours listens on {url.netloc}. '
-                             'Start your local provider, or check the endpoint.')
+    handlers = [NoRedirect()]  # no redirects at all: the checked endpoint is the only one contacted
+    if loopback_addresses(url.hostname):
+        # Local providers: never through an environment proxy, only to loopback IPs, and only
+        # to this user's own server: checked before connecting and again on the connected socket.
+        if not loopback_owned_by_user(url.hostname, endpoint_port(url)):
+            raise not_sent(url.netloc)
+        handlers += [urllib.request.ProxyHandler({}), OwnedHTTPHandler(), OwnedHTTPSHandler()]
     try:
         with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
             data = response.read(limit + 1)
@@ -90,6 +188,8 @@ def api_request(endpoint, path, token, payload=None, limit=32 * 1024 * 1024, tim
         raise ValueError(f'Server returned HTTP {error.code}. Check endpoint, token and model.') from None
     except urllib.error.URLError:
         raise ValueError('Cannot reach the server. Check that it is running, the endpoint and the network.') from None
+    except (http.client.HTTPException, OSError):
+        raise ValueError('The server closed the connection or sent an invalid reply.') from None
 
 
 def saved_token(path, endpoint):
@@ -117,6 +217,8 @@ def store_token(path, endpoint, token, remember):
 
 def list_models(endpoint, token):
     data = json.loads(api_request(endpoint, '/models', token, limit=2 * 1024 * 1024))
+    if not isinstance(data, dict) or not isinstance(data.get('data', []), list):
+        raise ValueError('Provider returned no model list')
     return sorted({item['id'] for item in data.get('data', []) if isinstance(item, dict) and isinstance(item.get('id'), str)})
 
 

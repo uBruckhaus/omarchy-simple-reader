@@ -134,6 +134,19 @@ class TranslationReadinessTests(unittest.TestCase):
         self.assertTrue(reader.translator_reachable('https://api.example.org/v1'))
         reader._REACHABLE.clear()
         self.assertFalse(reader.translator_reachable('http://127.0.0.1:9/v1'))
+        self.assertFalse(reader.translator_reachable('http://127.0.0.1:abc/v1'))
+        self.assertFalse(reader.translator_reachable('http://127.0.0.1:99999/v1'))
+        # A listener of another user is neither contacted nor reported ready.
+        reader._REACHABLE.clear()
+        with patch('reader.loopback_owned_by_user', return_value=False) as owned, \
+             patch('socket.create_connection') as connect:
+            self.assertFalse(reader.translator_reachable('http://localhost:8080/v1'))
+        owned.assert_called_once_with('localhost', 8080)
+        connect.assert_not_called()
+        reader._REACHABLE.clear()
+        with patch('reader.loopback_owned_by_user', return_value=True):
+            self.assertTrue(reader.translator_reachable('http://localhost:8080/v1'))
+        reader._REACHABLE.clear()
 
 
 if __name__ == '__main__':

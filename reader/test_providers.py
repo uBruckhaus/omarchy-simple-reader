@@ -1,4 +1,7 @@
+import http.server
 import io
+import os
+import threading
 import json
 import tempfile
 import unittest
@@ -6,7 +9,9 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+import online_provider
 from online_provider import endpoint_url, store_token, saved_token, synthesize, list_models, api_request, loopback_owned_by_user
+from online_provider import connection_owned_by_user, loopback_addresses
 from install_kokoro import ASSETS, download_asset
 from reader import available_voices
 
@@ -103,6 +108,66 @@ class ProviderTests(unittest.TestCase):
             api_request('https://provider.test', '/models', '')
             owned.assert_not_called()
             self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in build.call_args.args))
+
+    def test_loopback_hosts_and_ports(self):
+        self.assertEqual([str(a) for a in loopback_addresses('localhost.')], ['127.0.0.1', '::1'])
+        for host in ['127.0.0.2', '::ffff:127.0.0.1', '0:0:0:0:0:0:0:1', 'LOCALHOST']:
+            self.assertTrue(loopback_addresses(host), host)
+        for host in ['example.org', '10.0.0.1', '', None, 'localhost.example.org']:
+            self.assertEqual(loopback_addresses(host), [], host)
+        self.assertEqual(endpoint_url('http://[::ffff:127.0.0.1]:8080'), 'http://[::ffff:127.0.0.1]:8080')
+        for value in ['http://127.0.0.1:abc', 'http://127.0.0.1:99999', 'http://127.0.0.1:0', 'https://example.org:0']:
+            with self.assertRaises(ValueError):
+                endpoint_url(value)
+
+    def test_connected_socket_needs_this_users_server_end(self):
+        ours, server = ('127.0.0.1', 50000), ('127.0.0.1', 8080)  # 0xC350, 0x1F90
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_proc(folder, [('0100007F:1F90', '0100007F:C350', '01', 1000),   # server end
+                                     ('0100007F:C350', '0100007F:1F90', '01', 1001)])  # our end
+            self.assertTrue(connection_owned_by_user(ours, server, folder, uid=1000))
+            self.assertFalse(connection_owned_by_user(ours, server, folder, uid=1001))  # own row is not the server
+            self.assertFalse(connection_owned_by_user(('127.0.0.1', 50001), server, folder, uid=1000))
+            self.assertFalse(connection_owned_by_user(('10.0.0.2', 50000), ('10.0.0.1', 8080), folder, uid=1000))
+            self.write_proc(folder, [('0100007F:1F90', '0100007F:C350', '0A', 1000)])
+            self.assertFalse(connection_owned_by_user(ours, server, folder, uid=1000))
+            # A dual-stack server lists an IPv4 client as IPv4-mapped in tcp6.
+            self.write_proc(folder, tcp6=[('0000000000000000FFFF00000100007F:1F90',
+                                           '0000000000000000FFFF00000100007F:C350', '01', 1000)])
+            self.assertTrue(connection_owned_by_user(ours, server, folder, uid=1000))
+
+    def test_local_server_gets_request_without_proxy_only_when_owned(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get('Authorization'))
+                body = b'{"data":[{"id":"local-model"}]}'
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        endpoint = f'http://localhost:{server.server_port}'
+        proxy = {'http_proxy': 'http://127.0.0.1:9', 'HTTP_PROXY': 'http://127.0.0.1:9', 'no_proxy': '', 'NO_PROXY': ''}
+        with patch.dict(os.environ, proxy):
+            self.assertEqual(list_models(endpoint, 'test-token'), ['local-model'])
+            self.assertEqual(seen, ['Bearer test-token'])
+            # The pre-check passes, but the connected socket's server end is not ours: nothing sent.
+            with patch('online_provider.connection_owned_by_user', return_value=False):
+                with self.assertRaisesRegex(ValueError, 'Nothing sent'):
+                    list_models(endpoint, 'test-token')
+            self.assertEqual(seen, ['Bearer test-token'])
+        with patch('online_provider.api_request', return_value=b'[]'):
+            with self.assertRaises(ValueError):
+                list_models(endpoint, '')
 
     def test_language_model_selection_uses_distinct_assets(self):
         self.assertEqual([a[0] for a in ASSETS['de']], ['kokoro-martin.onnx','voices-martin.npz'])
