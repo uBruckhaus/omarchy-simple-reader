@@ -32,6 +32,8 @@ MODULES = ('PySide6', 'kokoro_onnx', 'numpy', 'soundfile', 'onnxruntime')
 # plugin's current locks: the launcher and the service run check_command() with the system
 # Python first and stop when it fails.
 SAFE_PATH = re.compile(r'[A-Za-z0-9._/+-]+')
+MANAGED = '# Managed by ubruckhaus.simple-reader'
+OVERRIDE = 'read-aloud-runtime.conf'
 KOKORO_LAUNCHER_MARKERS = ('Kindle Reader Kokoro-82M TTS Wrapper', 'Managed by Read Aloud',
                            'Managed by ubruckhaus.simple-reader')
 current = None  # (helper process, its scope or None)
@@ -65,10 +67,54 @@ def locks():
     return folder
 
 
-def check_command():
+def check_command(folder=None):
     """The receipt check of the base runtime against this plugin's current lock."""
-    return (lock_install.SYSTEM_PYTHON + ' -I ' + locks() + '/lock_install.py check '
+    return (lock_install.SYSTEM_PYTHON + ' -I ' + (folder or locks()) + '/lock_install.py check '
             '%h/.local/share/kindle-reader/venv base')
+
+
+def launcher_text(folder):
+    """~/.local/bin/simple-reader (the command of the desktop entry, its actions and shortcut
+    bindings): the runtime starts only after the receipt check with the system Python against
+    this plugin's lock folder. folder None (a plugin path that would need quoting): never."""
+    check = (lock_install.SYSTEM_PYTHON + ' -I ' + folder + '/lock_install.py check ' +
+             shlex.quote(str(DATA / 'venv')) + ' base') if folder else '/usr/bin/false'
+    return ('#!/usr/bin/env bash\n' + MANAGED + '\n' +
+            ('export SCREEN_NARRATOR_LOCKS=' + folder + '\n' if folder else '') +
+            'if ! ' + check + '; then\n' +
+            '  notify-send -a "Screen Narrator" "Screen Narrator" ' +
+            shlex.quote(lock_install.NEEDS_SETUP) + ' 2>/dev/null\n  exit 1\nfi\nexec ' +
+            shlex.quote(str(DATA / 'venv/bin/python')) + ' ' +
+            shlex.quote(str(DATA / 'app/reader.py')) + ' "$@"\n')
+
+
+def service_override(folder):
+    """(path, current text or None, wanted text) of the managed ocrvox.service drop-in. It
+    replaces the start command and the condition of every earlier unit; folder None (a plugin
+    path that cannot be written into a unit) makes the condition always skip the start."""
+    override = UNIT.with_name('ocrvox.service.d') / OVERRIDE
+    try:
+        old = override.read_text()
+    except FileNotFoundError:
+        old = None
+    # Keep a user-chosen Qwen model folder across upgrades.
+    kept = [line for line in (old or '').splitlines()
+            if line.startswith('Environment=QWEN_TTS_MODEL_DIR=')][-1:]
+    text = MANAGED + '''
+[Service]
+# Stopping the reader ends its whole cgroup, installers included; 30 s leaves the
+# installer supervisors their 5 s TERM grace and the reaping after it.
+KillMode=control-group
+TimeoutStopSec=30
+# The runtime starts only with a current lock receipt (otherwise the start is skipped).
+ExecCondition=
+ExecCondition=''' + (check_command(folder) if folder else '/usr/bin/false') + '''
+ExecStart=
+ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
+Environment=OCRVOX_BAR_WIDGET=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+''' + ('Environment=SCREEN_NARRATOR_LOCKS=' + folder + '\n' if folder else '')
+    return override, old, text + ''.join(line + '\n' for line in kept)
 
 
 def runtime_verified():
@@ -258,14 +304,7 @@ def install_launcher(backup):
             shutil.copy2(path, backup / path.name)
     # The runtime starts only with a receipt for the plugin's current lock; otherwise setup
     # has to repair it. The reader checks its other runtimes against the same locks.
-    launcher.write_text('#!/usr/bin/env bash\n# Managed by ubruckhaus.simple-reader\n' +
-                        'export SCREEN_NARRATOR_LOCKS=' + locks() + '\n' +
-                        'if ! ' + lock_install.SYSTEM_PYTHON + ' -I ' + locks() + '/lock_install.py' +
-                        ' check ' + shlex.quote(str(DATA / 'venv')) + ' base; then\n' +
-                        '  notify-send -a "Screen Narrator" "Screen Narrator" ' +
-                        shlex.quote(lock_install.NEEDS_SETUP) + ' 2>/dev/null\n  exit 1\nfi\nexec ' +
-                        shlex.quote(str(DATA / 'venv/bin/python')) + ' ' +
-                        shlex.quote(str(DATA / 'app/reader.py')) + ' "$@"\n')
+    launcher.write_text(launcher_text(locks()))
     launcher.chmod(0o755)
     desktop.write_text(template)
     # Earlier releases wrote ~/.local/bin/kindle-kokoro-tts, which started the runtime's Python
@@ -278,6 +317,104 @@ def install_launcher(backup):
     if any(marker in text for marker in KOKORO_LAUNCHER_MARKERS):
         shutil.copy2(old, backup / old.name)
         old.unlink()
+
+
+def own_text(path, markers):
+    """The text of a regular file (not a link) carrying one of `markers`, else None."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        text = path.read_text()
+    except (OSError, UnicodeError):
+        return None
+    return text if any(marker in text for marker in markers) else None
+
+
+def migrate():
+    """Puts the entry points earlier releases wrote under the receipt check, before anything
+    can start the runtime with them: run by the bar widget when the shell loads the plugin and
+    by the bridge before every request. Only files carrying this plugin's marker change (the
+    old ones backed up, 0600): the ~/.local/bin/simple-reader launcher (target of the desktop
+    entry, its actions and shortcut bindings) is rewritten with the check, the unchecked
+    ~/.local/bin/kindle-kokoro-tts is removed, and a managed ocrvox.service (any release, even
+    enabled) gets the current drop-in, whose ExecCondition= and ExecStart= replace the unit's;
+    systemd is reloaded and a running reader without a current receipt is stopped. Nothing is
+    started. Returns the names of the files changed."""
+    home = Path.home()
+    launcher = home / '.local/bin/simple-reader'
+    kokoro = home / '.local/bin/kindle-kokoro-tts'
+    try:
+        managed_unit = managed_service(UNIT.read_text())  # as setup reads it
+    except (OSError, UnicodeError):
+        managed_unit = False
+    old_launcher = own_text(launcher, (MANAGED,))
+    old_kokoro = own_text(kokoro, KOKORO_LAUNCHER_MARKERS)
+    if not managed_unit and old_launcher is None and old_kokoro is None:
+        return []  # nothing of this plugin installed
+    try:
+        folder = locks()
+    except RuntimeError:
+        folder = None  # entry points that never start the runtime (setup asks to move the plugin)
+    DATA.mkdir(parents=True, exist_ok=True)
+    lock = os.open(DATA / 'setup.lock', os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return []  # setup is writing these files itself; the bridge refuses requests meanwhile
+        changed, backup = [], DATA / 'backups' / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '-migrate')
+
+        def keep(path):
+            backup.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, backup / path.name)
+            os.chmod(backup / path.name, 0o600)  # a backed-up launcher must not stay executable
+
+        def write(path, text, mode):
+            fd, temporary = tempfile.mkstemp(prefix='.screen-narrator-', dir=path.parent)
+            try:
+                with os.fdopen(fd, 'w') as output:
+                    output.write(text)
+                os.chmod(temporary, mode)
+                os.replace(temporary, path)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
+
+        wanted = launcher_text(folder)
+        if old_launcher is not None and old_launcher != wanted:
+            keep(launcher)
+            write(launcher, wanted, 0o755)
+            changed.append(launcher.name)
+        if old_kokoro is not None:
+            keep(kokoro)
+            kokoro.unlink()
+            changed.append(kokoro.name)
+        if managed_unit:
+            override, old, text = service_override(folder)
+            if old != text:
+                if old is not None:
+                    keep(override)
+                override.parent.mkdir(parents=True, exist_ok=True)
+                write(override, text, 0o600)
+                try:
+                    subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True, timeout=60,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except (OSError, subprocess.SubprocessError):
+                    # systemd still has the old definition: put the old file back so the next run retries.
+                    if old is None:
+                        override.unlink(missing_ok=True)
+                    else:
+                        write(override, old, 0o600)
+                    raise
+                changed.append(override.name)
+                # A reader started by the old definition keeps running unchecked: stop it
+                # unless its runtime has a current receipt (stopping an inactive unit does nothing).
+                if not runtime_verified():
+                    subprocess.run(['systemctl', '--user', 'stop', 'ocrvox.service'], check=True, timeout=60,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return changed
+    finally:
+        os.close(lock)
 
 
 def install(language, backend_only=False, engine=None, ocr_language=None, translator=None):
@@ -335,7 +472,7 @@ def install(language, backend_only=False, engine=None, ocr_language=None, transl
         if existing:
             shutil.copy2(UNIT, backup / 'ocrvox.service')
         else:
-            UNIT.write_text('''# Managed by ubruckhaus.simple-reader
+            UNIT.write_text(MANAGED + '''
 [Unit]
 Description=Screen Narrator OCR and speech
 PartOf=graphical-session.target
@@ -351,32 +488,11 @@ TimeoutStopSec=30
 UMask=0077
 ''')
         # A managed override updates legacy launchers without replacing their unit.
-        drop = UNIT.with_name('ocrvox.service.d')
-        drop.mkdir(exist_ok=True)
-        override = drop / 'read-aloud-runtime.conf'
-        kept = []
-        if override.exists():
+        override, old, text = service_override(locks())
+        override.parent.mkdir(exist_ok=True)
+        if old is not None:
             shutil.copy2(override, backup / override.name)
-            # Keep a user-chosen Qwen model folder across upgrades.
-            kept = [line for line in override.read_text().splitlines()
-                    if line.startswith('Environment=QWEN_TTS_MODEL_DIR=')][-1:]
-        override_text = '''# Managed by ubruckhaus.simple-reader
-[Service]
-# Stopping the reader ends its whole cgroup, installers included; 30 s leaves the
-# installer supervisors their 5 s TERM grace and the reaping after it.
-KillMode=control-group
-TimeoutStopSec=30
-# The runtime starts only with a current lock receipt (otherwise the start is skipped).
-ExecCondition=
-ExecCondition=''' + check_command() + '''
-ExecStart=
-ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
-Environment=OCRVOX_BAR_WIDGET=1
-Environment=PYTHONDONTWRITEBYTECODE=1
-Environment=SCREEN_NARRATOR_LOCKS=''' + locks() + '''
-'''
-        override_text += ''.join(line + '\n' for line in kept)
-        override.write_text(override_text)
+        override.write_text(text)
         install_launcher(backup)
         if not backend_only:
             report('Installing selected Kokoro voice…', 'voice')
@@ -399,6 +515,15 @@ Environment=SCREEN_NARRATOR_LOCKS=''' + locks() + '''
 
 if __name__ == '__main__':
     os.umask(0o077)
+    if sys.argv[1:] == ['--migrate']:  # the bar widget, when the shell loads the plugin
+        try:
+            changed = migrate()
+        except Exception as error:
+            print('Screen Narrator: ' + str(error), file=sys.stderr)
+            sys.exit(1)
+        if changed:
+            print('Screen Narrator: put under the runtime receipt check: ' + ', '.join(changed))
+        sys.exit(0)
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     parser = argparse.ArgumentParser()

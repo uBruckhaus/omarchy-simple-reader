@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from setup_backend import DATA, ROOT, app_sources, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
+from setup_backend import DATA, ROOT, app_sources, migrate, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
 import languages
 import lock_install
 
@@ -128,6 +128,12 @@ def request(payload):
         raise ValueError('Unknown command')
     if command == 'paste':
         return read_clipboard()
+    # Launchers and the service unit of earlier releases get the receipt check first; until
+    # that has worked, nothing here can start the reader.
+    try:
+        migrate()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise ValueError('Screen Narrator could not put its launchers under the runtime check: ' + str(error))
     setup = setup_state()
     if command == 'setup':
         language = payload.get('language', languages.default_language())

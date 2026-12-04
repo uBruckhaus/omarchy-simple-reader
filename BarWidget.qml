@@ -97,6 +97,15 @@ Ui.BarWidget {
     }
   }
 
+  // When the shell loads the plugin (after an update too), the launcher, shortcut target and
+  // service unit of earlier releases get the runtime receipt check before anything can use
+  // them: system Python, standard library only, starts nothing (setup_backend.py migrate()).
+  Process {
+    id: migration
+    command: ["/usr/bin/python3", "-I", "-B", Qt.resolvedUrl("setup_backend.py").toString().replace(/^file:\/\//, ""), "--migrate"]
+    running: true
+  }
+
   SimpleReaderPanel { id: panel; bar: root.bar; anchorItem: button; hostWidget: root }
   Ui.BarIconButton {
     id: button

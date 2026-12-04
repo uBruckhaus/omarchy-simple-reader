@@ -60,7 +60,8 @@ downloading or selecting a voice.
 
 ## What setup installs and changes
 
-Nothing is installed when the plugin is added. Setup runs only when you press **Set up now**,
+Nothing is installed when the plugin is added (only launchers and the service of an earlier release are
+put under the runtime check, see below). Setup runs only when you press **Set up now**,
 **Set up automatically**, an install button, or `setup.sh`:
 
 - **System packages** (`pkexec pacman -S --needed`), only those missing from a fixed list: `grim`,
@@ -93,10 +94,18 @@ Nothing is installed when the plugin is added. Setup runs only when you press **
   that runtime's current receipt (also when chosen as a custom Piper), and a Japanese Kokoro voice is
   offered only with a current Japanese receipt. A plugin update with a new lock therefore stops the
   affected runtime until setup has run. The plugin folder's path may contain only letters, digits and `. _ + - /`
-  (setup refuses others). After updating from 0.8.6 or earlier the popup asks for setup once: it writes
-  the checked launcher and service, removes the old `~/.local/bin/kindle-kokoro-tts` launcher (backed
-  up; the reader speaks Kokoro through its own worker) and adds the runtime identity to the old
-  receipts (lock SHA256 only) without reinstalling anything. A runtime without a current receipt (for example
+  (setup refuses others). Entry points written by earlier releases get the check without running setup:
+  when the shell loads the plugin (also right after a plugin update) and before every popup request, the
+  plugin runs `/usr/bin/python3 -I -B <plugin>/setup_backend.py --migrate` (standard library only, starts
+  nothing). Only files carrying this plugin's marker are changed, the old ones backed up with mode 0600:
+  a managed `~/.local/bin/simple-reader` (the command of the desktop entry, its actions and your shortcut
+  bindings) is rewritten with the check, the old unchecked `~/.local/bin/kindle-kokoro-tts` is removed (the
+  reader speaks Kokoro through its own worker), and a managed `ocrvox.service` of any release, also an
+  enabled one, gets the current drop-in, whose `ExecCondition=` and `ExecStart=` replace the unit's;
+  systemd is reloaded and a reader still running without a current receipt is stopped. Until this has
+  worked the popup starts nothing. Files without the marker (your own launchers or units) are left alone.
+  After updating from 0.8.6 or earlier the popup still asks for setup once: it adds the runtime identity
+  to the old receipts (lock SHA256 only) without reinstalling anything. A runtime without a current receipt (for example
   from an older lock) is never upgraded in place or trusted because its modules
   import: setup moves it aside, makes a new one with the system Python's `venv` module (interpreter and
   `pip` from the Arch `python` package), installs the lock into it and then deletes the old one (or puts
