@@ -4,7 +4,7 @@
 
 Read any window, PDF or Kindle page aloud — and, if you like, **translate it first**. Screen Narrator recognizes the text of the active window with Tesseract OCR and speaks it with a Kokoro or Piper voice in 51 languages. Turn on **Translate before reading** to read, say, an English page and hear it in Spanish: the reader translates with NLLB-200 itself, or through an LLM server you choose (llama.cpp `llama-server`, LM Studio, Ollama or an HTTPS server). The reader service is included; voices and the translator are downloaded on request.
 
-Click the headphones bar icon for ▶ Start / ❚❚ Pause / ■ Stop, a reading speed slider (0.60×–2.00×) right under them and three collapsible groups: **Reading** (text language, PDF, Kindle and area options), **Voice** (provider, voice, audio output) and **Translation** (off by default). Right-click the icon to start or stop reading directly; the icon turns the theme's green while reading. When something is missing, the popup names the one next step and a **Set up automatically** button installs it. Settings save immediately. Closing the popup leaves narration running; Stop ends it. User Manual opens integrated guidance. Existing reader shortcuts remain available; installation does not replace any desktop shortcuts.
+Click the headphones bar icon for ▶ Start / ❚❚ Pause / ■ Stop, a reading speed slider (0.60×–2.00×) right under them and three collapsible groups: **Reading** (text language, PDF, Kindle and area options), **Voice** (provider, voice, audio output) and **Translation** (off by default). Right-click the icon to start or stop reading directly once the reader service is running (while it is stopped, right-click opens the popup first so configured servers and warnings are shown before reading starts); the icon turns the theme's green while reading. When something is missing, the popup names the one next step and a **Set up automatically** button installs it. Settings save immediately. Closing the popup leaves narration running; Stop ends it. User Manual opens integrated guidance. Existing reader shortcuts remain available; installation does not replace any desktop shortcuts.
 
 The bridge talks to the reader over an owner-only Unix socket and uses only the Python standard library. Native Omarchy components are under `native/` with the upstream license. Removing this widget does not remove the reader or its preferences.
 
@@ -20,7 +20,7 @@ omarchy plugin enable ubruckhaus.simple-reader
 
 Open the headphones widget and **Add / manage speech providers…**. Choose your
 reading language and Kokoro or Piper, then install the voice. Then choose **Test provider
-voice → Use provider**, focus your text window and press **▶ Start** (or right-click the bar icon; right-click again stops).
+voice → Use provider**, focus your text window and press **▶ Start** (or right-click the bar icon while the reader service is running; right-click again stops).
 
 The main panel keeps the active provider, voice and audio output visible. Provider
 setup stays separate from active settings until you test and activate it. Reading
@@ -147,7 +147,8 @@ put under the runtime check, see below and *Updating*). Setup runs only when you
   contacted (HTTPS, or plain HTTP to a loopback address: 127.0.0.1, ::1, localhost); it receives the
   recognized text. The popup names each such server with its address before you start (for example
   *llama-server at 127.0.0.1:8080*), next to ▶ Start, in the translation and provider pages and in the
-  bar and tray icons' tool tips, always with the warning: the server may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this. A loopback address
+  tray and running bar icons' tool tips (while the reader service is stopped, right-clicking the bar icon
+  opens the popup instead of starting reading directly), always with the warning: the server may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this. A loopback address
   is contacted without proxies and only after the kernel's socket table shows that the listener
   belongs to your user account; otherwise nothing is sent (no text, no token). That check keeps another
   account's listener from getting the text; it says nothing about where the server sends it. A

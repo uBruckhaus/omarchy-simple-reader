@@ -476,7 +476,7 @@ def install(language, backend_only=False, engine=None, ocr_language=None, transl
         if packages:
             report('Authorize installation of: ' + ', '.join(packages), 'packages')
             run(['pkexec', 'pacman', '-S', '--needed', '--noconfirm', *packages], contained=False)
-        report('Preparing private Python runtime…', 'runtime')
+        report('Preparing reader Python runtime…', 'runtime')
         python = DATA / 'venv/bin/python'
         # Receipts of earlier releases (lock hash only) get this runtime's identity added.
         for name in ('base', 'build', 'nllb', 'japanese'):
@@ -536,7 +536,7 @@ UMask=0077
             from install_piper import install as install_voice
             install_voice(DATA, language, run, report)
         if translator == 'nllb':
-            report('Installing offline translator (about 1.4 GB)…', 'translator')
+            report('Installing NLLB-200 translator (about 1.4 GB)…', 'translator')
             run([python, app / 'install_nllb.py'], stream=True)
         report('Ready. Test provider voice, then choose Use provider.', 'ready', False)
     except Exception as error:

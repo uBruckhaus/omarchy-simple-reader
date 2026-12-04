@@ -997,3 +997,31 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('lock_install.py check', launcher.read_text())
             self.assertFalse((home / '.local/share/kindle-reader/setup-progress.json').exists())
+
+    def test_bar_widget_and_docs_do_not_bypass_send_disclosure_or_use_locality_wording(self):
+        root = Path(setup.__file__).resolve().parent
+        widget = (root / 'BarWidget.qml').read_text()
+        panel = (root / 'SimpleReaderPanel.qml').read_text()
+        setup_src = (root / 'setup_backend.py').read_text()
+        manual = (root / 'MANUAL.md').read_text()
+        reader_src = (root / 'reader/reader.py').read_text()
+        # Right-click only toggles reading once the live reader service is connected and has
+        # reported send state (or the popup has loaded it); otherwise it opens the popup first.
+        self.assertIn('readonly property bool canQuickToggle: root.migrationDone && service.connected && (root.watched || panel.loaded)', widget)
+        self.assertIn('if (root.canQuickToggle) panel.request({command: "toggle"})', widget)
+        self.assertIn('else panel.open()', widget)
+        # Never show empty-config "Active: Kokoro voice" before the popup has loaded.
+        self.assertIn('panel.loaded ? "\\n" + panel.providerSummary', widget)
+        # Send notice lines get a 400-char cap and serverAddress() is capped at 100 chars.
+        self.assertIn('root.plain(line, 400)', widget)
+        self.assertIn('addr.length > 100 ? addr.slice(0, 99) + "…" : addr', panel)
+        # Non-'nllb' translator values are treated as LLM everywhere.
+        self.assertIn('translating && config.translator !== "nllb"', panel)
+        self.assertIn("if self.settings.get('translator') not in ('llm', 'nllb'):", reader_src)
+        # Remaining setup progress and manual wording matches the no-locality-promise rules.
+        self.assertNotIn('Preparing private Python runtime', setup_src)
+        self.assertNotIn('Installing offline translator', setup_src)
+        self.assertIn('Preparing reader Python runtime…', setup_src)
+        self.assertIn('Installing NLLB-200 translator (about 1.4 GB)…', setup_src)
+        self.assertNotIn('Nothing is sent anywhere.', manual)
+        self.assertIn('Screen Narrator does not send it anywhere.', manual)

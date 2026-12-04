@@ -181,6 +181,30 @@ class TranslationReadinessTests(unittest.TestCase):
             for promise in (r'\blocal\b', 'offline', 'this computer', 'stays', 'private'):
                 self.assertNotRegex(line.lower(), promise)
 
+    def test_send_notice_handles_corrupted_translator_and_caps_long_addresses(self):
+        import reader
+        # Any value other than 'nllb' routes to translate_llm() in translator.py and must still warn.
+        for bad in ('', None, 'invalid', 42):
+            notice = reader.send_notice(dict(DEFAULTS, provider='Local', translate_to='en', translator=bad,
+                                             translator_endpoint='http://127.0.0.1:8080/v1'))
+            self.assertIn('llama-server at 127.0.0.1:8080', notice)
+            self.assertIn('Screen Narrator cannot check this.', notice)
+        # Missing translator key also warns.
+        missing = dict(DEFAULTS, provider='Local', translate_to='en', translator_endpoint='http://127.0.0.1:8080/v1')
+        missing.pop('translator', None)
+        self.assertIn('Screen Narrator cannot check this.', reader.send_notice(missing))
+        # A very long hostname is capped so the trailing forwarding warning is never truncated.
+        long_host = 'a' * 180 + '.example.org:8443'
+        addr = reader.server_address('https://' + long_host + '/v1')
+        self.assertLessEqual(len(addr), 100)
+        self.assertTrue(addr.endswith('…'))
+        long_notice = reader.send_notice(dict(DEFAULTS, provider='Online', online_endpoint='https://' + long_host + '/v1',
+                                              translate_to='en', translator='llm',
+                                              translator_endpoint='https://' + long_host + '/v1'))
+        for line in long_notice.split('\n'):
+            self.assertLessEqual(len(line), 300)
+            self.assertTrue(line.endswith('Screen Narrator cannot check this.'), line)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -223,7 +223,10 @@ def server_address(endpoint):
         netloc = urllib.parse.urlsplit(text).netloc.rpartition('@')[2]
     except ValueError:
         netloc = ''
-    return plain_text(netloc or text)[:200] or '(no address yet)'
+    addr = plain_text(netloc or text, limit=101)
+    if len(addr) > 100:
+        addr = addr[:99] + '…'
+    return addr or '(no address yet)'
 
 
 def send_notice(settings):
@@ -234,7 +237,7 @@ def send_notice(settings):
         lines.append('The text being read goes to the speech server at ' + server_address(settings.get('online_endpoint')) +
                      '. That server may pass the text on to other services (for example a cloud model); '
                      'Screen Narrator cannot check this.')
-    if settings.get('translate_to') and settings.get('translator', 'llm') == 'llm':
+    if settings.get('translate_to') and settings.get('translator') != 'nllb':
         endpoint = settings.get('translator_endpoint')
         name = next((('llama-server' if key == 'llama.cpp' else key) for key, value in TRANSLATOR_ENDPOINTS.items()
                      if value == endpoint), 'The translation server')
@@ -657,6 +660,8 @@ class Reader(QObject):
             self.settings['language'] = 'de'
         if self.settings['translate_to'] and (not languages.valid(self.settings['translate_to']) or self.settings['translate_to'] == self.settings['language']):
             self.settings['translate_to'] = ''
+        if self.settings.get('translator') not in ('llm', 'nllb'):
+            self.settings['translator'] = 'llm'
         try:
             self.settings['speed'] = min(2., max(.6, float(self.settings['speed'])))
         except (TypeError, ValueError):
@@ -814,7 +819,7 @@ class Reader(QObject):
 
     def auto_configure(self):
         """Fix what needs no decision: a translator for translation, an installed voice for the spoken language."""
-        if self.settings.get('translate_to') and self.settings.get('translator') == 'llm' and not self.settings.get('translator_model'):
+        if self.settings.get('translate_to') and self.settings.get('translator') != 'nllb' and not self.settings.get('translator_model'):
             if nllb_ready():
                 self.settings['translator'] = 'nllb'
                 self.save()
@@ -2214,8 +2219,9 @@ class Reader(QObject):
             command = request['command']
             if command == 'watch':
                 # Lightweight state for the bar icon, polled while the bar runs.
+                active_settings = getattr(self, 'preview_original', None) or self.settings
                 client.write((json.dumps(dict(enabled=self.enabled, paused=self.paused, status=self.status,
-                                              sends=send_notice(self.settings))) + '\n').encode())
+                                              sends=send_notice(active_settings))) + '\n').encode())
                 client.flush()
                 return keep
             if command == 'on': self.set_enabled(True, notify=True)
@@ -2246,14 +2252,16 @@ class Reader(QObject):
             elif command == 'settings': self.show_settings()
             elif command == 'quit': QTimer.singleShot(100, self.app.quit)
             elif command != 'status': raise ValueError('Unknown command')
+            active_settings = getattr(self, 'preview_original', None) or self.settings
             response = dict(enabled=self.enabled, paused=self.paused, status=self.status,
+                            sends=send_notice(active_settings),
                             custom_area=self.custom_area, testing_voice=self.testing_voice,
                             kokoro_checking=self.kokoro_checking, kokoro_updates=self.kokoro_updates,
                             engines={'piper': engine_ready(self.settings, 'piper') and piper_runner_allowed(engine_files(self.settings, 'piper')[0]), 'qwen': engine_ready(self.settings, 'qwen')},
                             probed_settings=self.probed_settings, probed_voices=self.probed_voices,
                             piper_installations={lang: installed_settings(DATA, lang) for lang in PIPER if piper_runner_allowed(DATA / 'piper-runtime/bin/piper') and engine_ready(installed_settings(DATA, lang), 'piper')},
                             audio_outputs=outputs(), verified_provider=getattr(self, 'verified_provider', None),
-                            settings=getattr(self, 'preview_original', None) or self.settings, key_ready=bool(self.online_token), online_models=self.online_models, models_loading=self.models_loading, provider_status=self.kokoro_install_status(), installing_kokoro=self.installing_kokoro, kokoro_languages={code: voice_is_available(next(k for k, v in VOICES.items() if v[1] == 'kokoro' and kokoro_voice_language(v[2]) == code), self.settings) for code in KOKORO}, languages=languages.options(), desktop_language=languages.default_language(),
+                            settings=active_settings, key_ready=bool(self.online_token), online_models=self.online_models, models_loading=self.models_loading, provider_status=self.kokoro_install_status(), installing_kokoro=self.installing_kokoro, kokoro_languages={code: voice_is_available(next(k for k, v in VOICES.items() if v[1] == 'kokoro' and kokoro_voice_language(v[2]) == code), self.settings) for code in KOKORO}, languages=languages.options(), desktop_language=languages.default_language(),
                             translation_status=self.translator_install_status(), translator_models=self.translator_models,
                             translator_models_loading=self.translator_models_loading, installing_translator=self.installing_translator,
                             translation_testing=self.translation_worker.pending is not None and not self.enabled,
