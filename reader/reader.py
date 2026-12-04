@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local, active-window OCR narration with a StatusNotifier tray icon."""
+"""Active-window OCR narration with a StatusNotifier tray icon."""
 import difflib
 import hashlib
 import importlib.util
@@ -215,20 +215,41 @@ def ocr_languages():
 _REACHABLE = {}
 
 
-def local_endpoint(endpoint):
-    """Whether an endpoint is a loopback (this machine's) server."""
+def server_address(endpoint):
+    """host[:port] of a server address as entered (no user info), for naming where text goes."""
     import urllib.parse
+    text = str(endpoint or '').strip()
     try:
-        return bool(loopback_addresses(urllib.parse.urlsplit(str(endpoint)).hostname))
+        netloc = urllib.parse.urlsplit(text).netloc.rpartition('@')[2]
     except ValueError:
-        return False
+        netloc = ''
+    return plain_text(netloc or text)[:200] or '(no address yet)'
+
+
+def send_notice(settings):
+    """Every server reading with these settings sends text to, named with its address and the
+    forwarding warning (the popup, the bar icon's and the tray icon's tool tips show it)."""
+    lines = []
+    if settings.get('provider') == 'Online':
+        lines.append('The text being read goes to the speech server at ' + server_address(settings.get('online_endpoint')) +
+                     '. That server may pass the text on to other services (for example a cloud model); '
+                     'Screen Narrator cannot check this.')
+    if settings.get('translate_to') and settings.get('translator', 'llm') == 'llm':
+        endpoint = settings.get('translator_endpoint')
+        name = next((('llama-server' if key == 'llama.cpp' else key) for key, value in TRANSLATOR_ENDPOINTS.items()
+                     if value == endpoint), 'The translation server')
+        lines.append('For translation the recognized text goes to ' + (name[0].lower() + name[1:] if name.startswith('The ') else name) +
+                     ' at ' + server_address(endpoint) + '. ' + name + ' may pass the text on to other services '
+                     '(for example a cloud model); Screen Narrator cannot check this.')
+    return '\n'.join(lines)
 
 
 def translator_reachable(endpoint):
-    """Whether a local translation server of this user listens (cached 5 s). It is not
-    connected to: the socket table shows the listener and its owner, so another user's
-    server on that port is never contacted or reported ready. Remote HTTPS servers are
-    not probed here; Test translation and reading report their errors."""
+    """Whether a loopback translation server listens under this user account (cached 5 s). It
+    is not connected to: the socket table shows the listener and its owner, so another account's
+    server on that port is never contacted or reported ready (this says nothing about where the
+    server sends the text). HTTPS servers are not probed here; Test translation and reading
+    report their errors."""
     import urllib.parse
     try:
         url = urllib.parse.urlsplit(endpoint_url(endpoint))
@@ -797,9 +818,7 @@ class Reader(QObject):
             if nllb_ready():
                 self.settings['translator'] = 'nllb'
                 self.save()
-            elif (local_endpoint(self.settings['translator_endpoint']) and translator_reachable(self.settings['translator_endpoint'])
-                  and not getattr(self, 'translator_models_loading', True)):  # remote servers only on a click
-                self.refresh_translator_models()  # picks the first model when it answers
+            # A translation server is asked for its models only on Refresh models (any address).
         if self.settings.get('provider', 'Local') != 'Local':
             return
         choices = available_voices(self.voice_language(), self.settings)
@@ -813,12 +832,12 @@ class Reader(QObject):
         if not target:
             return []
         label = 'Translation · ' + languages.name(self.settings['language']) + ' → ' + languages.name(target)
-        offline = dict(label='Use the offline translator', settings=dict(translator='nllb'))
-        install = dict(label='Install offline translator (about 1.4 GB, non-commercial use)', command='install-translator')
+        offline = dict(label='Use the NLLB-200 translator', settings=dict(translator='nllb'))
+        install = dict(label='Install NLLB-200 translator (about 1.4 GB, non-commercial use)', command='install-translator')
         off = dict(label='Turn translation off', settings=dict(translate_to=''))
         server = dict(label='Use a translation server instead…', panel='translation')
         if self.settings.get('translator') == 'nllb':
-            ok, problem, fixes = nllb_ready(), 'The offline translator is not installed yet.', [install, off, server]
+            ok, problem, fixes = nllb_ready(), 'The NLLB-200 translator is not installed yet.', [install, off, server]
         elif not self.settings.get('translator_model'):
             ok, problem = False, 'Translation is on, but no translator is set up yet.'
             fixes = [offline, off, server] if nllb_ready() else [install, off, server]
@@ -901,8 +920,10 @@ class Reader(QObject):
             area_info = f' [Kindle: {round(rw*100)}%×{round(rh*100)}%]'
         elif self.custom_area:
             area_info = f' [Area: {self.custom_area[2]}×{self.custom_area[3]}]'
+        sends = send_notice(self.settings)
         self.tray.setToolTip(f'Screen Narrator — {plain_text(self.status)}{area_info}\n'
-                             f'{plain_text(VOICES[self.settings["voice"]][0])} · {self.settings["speed"]:g}×')
+                             f'{plain_text(VOICES[self.settings["voice"]][0])} · {self.settings["speed"]:g}×'
+                             + ('\n' + sends if sends else ''))
 
     def fail(self, message):
         print(message, file=sys.stderr, flush=True)
@@ -2071,7 +2092,7 @@ class Reader(QObject):
         if self.translation_worker.pending is not None:
             raise ValueError('A translation is already running')
         if self.settings['translator'] == 'nllb' and not nllb_ready():
-            raise ValueError('Install the offline translator first')
+            raise ValueError('Install the NLLB-200 translator first')
         sample = languages.sample(self.settings['language'])
         self.translation_status = 'Testing translation…'
         def done(code, out, err):
@@ -2101,7 +2122,7 @@ class Reader(QObject):
 
     def install_translator(self):
         if self.enabled:
-            raise ValueError('Stop reading before installing the offline translator')
+            raise ValueError('Stop reading before installing the NLLB-200 translator')
         if self.installing_translator:
             return
         self.installing_translator = True
@@ -2111,28 +2132,28 @@ class Reader(QObject):
             self.installing_translator = False
             task, self.translator_install_task = self.translator_install_task, None
             if task is not None and task.stopping:
-                self.translation_status = 'Offline translator installation cancelled; verified files are kept.'
+                self.translation_status = 'NLLB-200 translator installation cancelled; verified files are kept.'
                 return
             if not code:
                 self.settings['translator'] = 'nllb' if self.settings.get('translate_to') else self.settings['translator']
                 self.save()
-            self.translation_status = 'Offline translator installed. Choose Test translation.' if not code else (err.strip()[-500:] or 'Offline translator installation failed. Retry when your network is available.')
+            self.translation_status = 'NLLB-200 translator installed. Choose Test translation.' if not code else (err.strip()[-500:] or 'NLLB-200 translator installation failed. Retry when your network is available.')
         self.translator_install_task = Task(self, [sys.executable, Path(__file__).with_name('install_nllb.py'), '--progress', progress], done, timeout=3600, tree=True)
 
     def cancel_translator_install(self):
         # Stays "installing" until the installer and everything it started are gone.
         if self.translator_install_task:
             self.translator_install_task.stop()
-            self.translation_status = 'Cancelling the offline translator installation…'
+            self.translation_status = 'Cancelling the NLLB-200 translator installation…'
         else:
             self.installing_translator = False
 
     def translator_install_status(self):
         if self.installing_translator:
             try:
-                return json.loads((RUNTIME / 'translator-install.json').read_text()).get('message', 'Installing offline translator…')
+                return json.loads((RUNTIME / 'translator-install.json').read_text()).get('message', 'Installing NLLB-200 translator…')
             except (OSError, ValueError):
-                return 'Installing offline translator…'
+                return 'Installing NLLB-200 translator…'
         return self.translation_status
 
     def install_kokoro(self, language):
@@ -2193,7 +2214,8 @@ class Reader(QObject):
             command = request['command']
             if command == 'watch':
                 # Lightweight state for the bar icon, polled while the bar runs.
-                client.write((json.dumps(dict(enabled=self.enabled, paused=self.paused, status=self.status)) + '\n').encode())
+                client.write((json.dumps(dict(enabled=self.enabled, paused=self.paused, status=self.status,
+                                              sends=send_notice(self.settings))) + '\n').encode())
                 client.flush()
                 return keep
             if command == 'on': self.set_enabled(True, notify=True)

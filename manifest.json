@@ -2,15 +2,17 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.simple-reader",
   "name": "Screen Narrator",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
-  "description": "Read any window, PDF or Kindle page aloud in 51 languages, optionally translated first (offline or via llama.cpp, LM Studio, Ollama). Local OCR and voices.",
+  "description": "Read any window, PDF or Kindle page aloud in 51 languages, optionally translated first (NLLB-200, or a llama.cpp, LM Studio or Ollama server you choose). Tesseract OCR, Kokoro and Piper voices.",
   "kinds": [
-    "bar-widget"
+    "bar-widget",
+    "service"
   ],
   "entryPoints": {
-    "barWidget": "BarWidget.qml"
+    "barWidget": "BarWidget.qml",
+    "service": "Service.qml"
   },
   "barWidget": {
     "displayName": "Screen Narrator",

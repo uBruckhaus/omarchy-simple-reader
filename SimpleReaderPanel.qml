@@ -110,7 +110,30 @@ Ui.Panel {
   }
   readonly property string installLanguageName: languageInfo(installLanguage).label.split(" · ")[0]
   readonly property string activeVoiceLabel: config.provider === "Online" ? (config.online_voice || "No voice") : voiceLabel(config.voice)
-  readonly property string providerSummary: "Active: " + (activeEngine === "Online" ? "Speech server · " + (config.online_endpoint || "") : activeEngine + " · Local") + "\n" + activeVoiceLabel + " · " + languageInfo(config.language).label + (translating ? " → " + languageInfo(config.translate_to).label : "") + " · " + (!(backendReady && voiceReady) ? "Setup needed" : state.can_start === false ? "Not ready" : "Ready to read")
+  readonly property string providerSummary: "Active: " + (activeEngine === "Online" ? speechDestination(config.online_endpoint) : activeEngine + " voice") + "\n" + activeVoiceLabel + " · " + languageInfo(config.language).label + (translating ? " → " + languageInfo(config.translate_to).label : "") + " · " + (!(backendReady && voiceReady) ? "Setup needed" : state.can_start === false ? "Not ready" : "Ready to read")
+  // Where text is sent, named before every send and never hidden: the server's name and its
+  // address, and that Screen Narrator cannot see what that server does with the text.
+  function serverAddress(endpoint) {
+    var text = String(endpoint || "").trim()
+    var match = text.match(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?([^\/?#]+)/)
+    return match ? match[1] : text
+  }
+  function translatorName(endpoint) {
+    var presets = state.translator_endpoints || {}
+    for (var key in presets) if (presets[key] === endpoint) return key === "llama.cpp" ? "llama-server" : key
+    return "The translation server"
+  }
+  function forwardingWarning(name) { return name + " may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this." }
+  function speechDestination(endpoint) { return "Speech server at " + (serverAddress(endpoint) || "(no address yet)") }
+  function speechNotice(endpoint) { return "The text being read goes to the speech server at " + (serverAddress(endpoint) || "(no address yet)") + ". " + forwardingWarning("That server") }
+  function translationDestination(endpoint) { return translatorName(endpoint).replace(/^The t/, "T") + " at " + (serverAddress(endpoint) || "(no address yet)") }
+  function translationNotice(endpoint) {
+    var name = translatorName(endpoint)
+    return "For translation the recognized text goes to " + name.replace(/^The /, "the ") + " at " + (serverAddress(endpoint) || "(no address yet)") + ". " + forwardingWarning(name)
+  }
+  // Every server the next ▶ Start sends text to (empty: none).
+  readonly property string sendNotice: [activeEngine === "Online" ? speechNotice(config.online_endpoint) : "",
+    translating && (config.translator || "llm") === "llm" ? translationNotice(config.translator_endpoint) : ""].filter(function(line) { return line !== "" }).join("\n")
   function engineForVoice(voice) {
     var id = voice || ""
     return id.indexOf("piper") >= 0 || id.indexOf("fast") >= 0 ? "Piper" : id.indexOf("qwen") >= 0 ? "Qwen" : "Kokoro"
@@ -121,10 +144,10 @@ Ui.Panel {
     return "No voice yet"
   }
   function providerOptions() {
-    return [{value: "Kokoro", label: "Kokoro · local · " + (languageInfo(installLanguage).kokoro ? "recommended" : "no " + languageInfo(installLanguage).label.split(" · ")[0] + " voice")},
-      {value: "Piper", label: "Piper · local · " + ((Object.keys(state.piper_installations || {}).length || (state.voices || []).some(function(v) { return v.engine === "piper" })) ? "installed" : "install available")},
-      {value: "Qwen", label: "Qwen · local · " + ((state.voices || []).some(function(v) { return v.engine === "qwen" }) ? "installed" : "requires existing TTS files")},
-      {value: "Online", label: "Speech server · online or localhost"}]
+    return [{value: "Kokoro", label: "Kokoro · voice run by the reader · " + (languageInfo(installLanguage).kokoro ? "recommended" : "no " + languageInfo(installLanguage).label.split(" · ")[0] + " voice")},
+      {value: "Piper", label: "Piper · voice run by the reader · " + ((Object.keys(state.piper_installations || {}).length || (state.voices || []).some(function(v) { return v.engine === "piper" })) ? "installed" : "install available")},
+      {value: "Qwen", label: "Qwen · your llama.cpp TTS runner · " + ((state.voices || []).some(function(v) { return v.engine === "qwen" }) ? "installed" : "requires existing TTS files")},
+      {value: "Online", label: "Speech server · OpenAI-compatible, at an address you enter"}]
   }
   function manageProvider(engine) {
     engineChoice = engine || activeEngine
@@ -260,13 +283,13 @@ Ui.Panel {
     if (!translating) return ""
     var parts = [], voice = voiceNeed()
     if (voice) parts.push(voiceInstallText(voice, config.translate_to))
-    if (needsOfflineTranslator()) parts.push("the offline translator (about 1.4 GB, non-commercial use)")
+    if (needsOfflineTranslator()) parts.push("the NLLB-200 translator (about 1.4 GB, non-commercial use)")
     return parts.join(" and ")
   }
   // A translation problem that installing cannot solve (e.g. the chosen server is not running).
   readonly property string translationProblem: {
     var check = translating ? failedCheck("Translation") : null
-    return check && !needsOfflineTranslator() ? check.problem + " Start it, or choose the offline translator in Translation settings." : ""
+    return check && !needsOfflineTranslator() ? check.problem + " Start it, or choose the NLLB-200 translator in Translation settings." : ""
   }
   function setupTranslation() {
     var needVoice = voiceNeed() !== null
@@ -302,8 +325,11 @@ Ui.Panel {
     if (payload.command === "status" && (bridge.running || pending.length)) return
     pending = pending.concat([payload]); nextRequest()
   }
+  // Nothing is sent to the bridge before the plugin's load-time migration has ended (BarWidget).
+  readonly property bool migrationDone: !!hostWidget && hostWidget.migrationDone === true
+  onMigrationDoneChanged: nextRequest()
   function nextRequest() {
-    if (bridge.running || !pending.length) return
+    if (bridge.running || !pending.length || !migrationDone) return
     currentRequest = pending[0]; pending = pending.slice(1); bridge.running = true
   }
   // Every reply, with the request it answers (ok false: refused or unreadable).
@@ -460,6 +486,8 @@ Ui.Panel {
                 Ui.Button { focusable: true; width: (parent.width - 2 * Style.spacing.md) / 3; text: root.state.paused ? "▶  Resume" : "❚❚  Pause"; bordered: true; enabled: root.enabledReader; onClicked: root.request({command: "pause"}) }
                 Ui.Button { focusable: true; width: (parent.width - 2 * Style.spacing.md) / 3; text: "■  Stop"; tooltipText: "Stop reading (or right-click the bar icon)"; bordered: true; selected: root.enabledReader; enabled: root.enabledReader; onClicked: root.request({command: "off"}) }
               }
+              // Named before ▶ Start (and before a right-click on the bar icon, in its tool tip).
+              Text { width: parent.width; visible: root.sendNotice !== ""; text: root.sendNotice; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
               // Reading speed, like the GNOME version's menu: the shell's own slider. The chosen speed
               // is shown until the reply to its own request arrives (older replies would move the knob
               // back), and quick changes are saved together once they rest. Tab focuses it, ←/→ change it.
@@ -663,7 +691,7 @@ Ui.Panel {
                     Column {
                       width: parent.width; spacing: Style.spacing.md; visible: root.translating
                       Ui.SearchableDropdown { id: groupTranslateTo; placeholderText: "Type to filter languages…"; width: parent.width; label: "Read " + root.languageInfo(root.config.language).label.split(" · ")[0] + " text aloud in"; enabled: !root.enabledReader; options: root.languageOptions.filter(function(o) { return o.value !== root.config.language }); value: root.config.translate_to || ""; onChanged: { root.set("translate_to", value); groupTranslateTo.value = Qt.binding(function() { return root.config.translate_to || "" }) } }
-                      Text { width: parent.width; text: "Translator: " + (root.config.translator === "nllb" ? "offline NLLB-200 on this computer" : (root.config.translator_model ? root.config.translator_model + " · " + root.config.translator_endpoint : "not chosen yet")); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; opacity: 0.8; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                      Text { width: parent.width; text: "Translator: " + (root.config.translator === "nllb" ? "NLLB-200, run by the reader (no server)" : (root.config.translator_model ? root.config.translator_model + " · " + root.translationDestination(root.config.translator_endpoint) : "not chosen yet") + "\n" + root.translationNotice(root.config.translator_endpoint)); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; opacity: 0.8; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       Ui.Button { focusable: true; width: parent.width; bordered: true; selected: enabled; text: "󰁨  Set up automatically"; tooltipText: "Install what translating into this language still needs"; visible: root.translationNeeds !== ""; enabled: root.loaded && !root.enabledReader && !root.installBusy; onClicked: root.setupTranslation() }
                       Text { width: parent.width; text: root.translationProblem !== "" ? root.translationProblem : (root.translationNeeds !== "" ? "Installs " + root.translationNeeds + "." : root.voiceBlocked ? root.voiceBlockedText : "✓ Everything for reading in " + root.languageInfo(root.config.translate_to).label.split(" · ")[0] + " is installed."); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; opacity: 0.8; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                       Ui.Button { focusable: true; bordered: true; text: "Translation settings…"; fontSize: Style.font.caption; onClicked: root.showTranslation = true }
@@ -718,7 +746,7 @@ Ui.Panel {
               Column {
                 width: parent.width; spacing: Style.spacing.md
                 visible: root.selectedEngine === "Kokoro" || root.selectedEngine === "Piper"
-                Text { width: parent.width; text: root.selectedEngine === "Kokoro" ? (root.kokoroSupportsLanguage ? "Local speech. Download about 330–354 MB plus runtime packages" + (root.installLanguage === "ja" ? " and a Japanese pronunciation dictionary (about 270 MB)" : "") + ". No separate AI server needed." : "Kokoro has no " + root.installLanguageName + " voice. Piper offers a local " + root.installLanguageName + " voice (about " + root.languageInfo(root.installLanguage).piper_mb + " MB).") : !root.piperSupportsLanguage ? "Piper has no working " + root.installLanguageName + " voice. Kokoro offers local " + root.installLanguageName + " voices." : "Local speech. Install Piper and a " + root.installLanguageName + " voice. Voice download about " + root.languageInfo(root.installLanguage).piper_mb + " MB plus runtime packages. Existing reader packages stay separate."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                Text { width: parent.width; text: root.selectedEngine === "Kokoro" ? (root.kokoroSupportsLanguage ? "Kokoro voices run inside the reader. Download about 330–354 MB plus runtime packages" + (root.installLanguage === "ja" ? " and a Japanese pronunciation dictionary (about 270 MB)" : "") + ". No separate AI server needed." : "Kokoro has no " + root.installLanguageName + " voice. Piper offers a " + root.installLanguageName + " voice (about " + root.languageInfo(root.installLanguage).piper_mb + " MB).") : !root.piperSupportsLanguage ? "Piper has no working " + root.installLanguageName + " voice. Kokoro offers " + root.installLanguageName + " voices." : "Piper voices run inside the reader. Install Piper and a " + root.installLanguageName + " voice. Voice download about " + root.languageInfo(root.installLanguage).piper_mb + " MB plus runtime packages. Existing reader packages stay separate."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                 Ui.SearchableDropdown { placeholderText: "Type to filter languages…"; id: installLanguagePicker; width: parent.width; label: root.translating ? "Spoken language (translation target)" : "Reading language"; options: root.languageOptions; value: root.installLanguage; onChanged: { root.candidateLanguage = value; root.candidateVoice = ""; root.probeCandidate(); installLanguagePicker.value = Qt.binding(function() { return root.installLanguage }) } }
                 Ui.Button { focusable: true; width: parent.width; text: root.engineLacksLanguage ? "Set up " + (root.selectedEngine === "Kokoro" ? "Piper" : "Kokoro") + " for " + root.installLanguageName + " instead" : root.selectedEngine === "Kokoro" ? (root.kokoroSelectedInstalled ? "Repair Kokoro / reader" : "Install Kokoro voice & reader") : "Install / repair Piper voice & reader"; bordered: true; onClicked: root.engineLacksLanguage ? root.switchInstallEngine() : root.selectedEngine === "Kokoro" ? root.setup() : root.request({command: "setup", engine: "piper", language: root.installLanguage, backend_only: true}) }
 
@@ -740,7 +768,7 @@ Ui.Panel {
               }
               Column {
                 width: parent.width; spacing: Style.spacing.md; visible: root.selectedEngine === "Online"
-                Text { width: parent.width; text: "Connect an OpenAI-compatible speech server. Remote servers receive the text being read and may charge for speech. Localhost servers can stay on this device."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                Text { width: parent.width; text: "Connect an OpenAI-compatible speech server. It receives the text being read and may charge for speech.\n" + root.speechNotice(root.onlineEndpoint); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                 Ui.PanelSectionHeader { text: "Server address" }
                 Ui.TextField { pasteHandler: root.pasteInto; width: parent.width; text: root.onlineEndpoint; placeholderText: "https://your-server/v1"; onTextChanged: root.onlineEndpoint = text }
                 Ui.PanelSectionHeader { text: "Speech model" }
@@ -748,7 +776,7 @@ Ui.Panel {
                 Ui.PanelSectionHeader { text: "Voice / speaker" }
                 Ui.TextField { pasteHandler: root.pasteInto; width: parent.width; text: root.onlineVoice; placeholderText: "Voice ID"; onTextChanged: root.onlineVoice = text }
                 Ui.PanelSectionHeader { text: "API key / token (if required)" }
-                Ui.TextField { pasteHandler: root.pasteInto; id: providerToken; width: parent.width; password: true; placeholderText: root.state.key_ready && root.onlineEndpoint === root.config.online_endpoint ? "Existing token will be used · enter to replace" : "Enter token, or leave empty for a local server" }
+                Ui.TextField { pasteHandler: root.pasteInto; id: providerToken; width: parent.width; password: true; placeholderText: root.state.key_ready && root.onlineEndpoint === root.config.online_endpoint ? "Existing token will be used · enter to replace" : "Enter token, or leave empty if the server needs none" }
                 Ui.Toggle { width: parent.width; label: "Remember token on this device"; checked: root.rememberToken; onClicked: root.rememberToken = !checked }
                 Text { textFormat: Text.PlainText; width: parent.width; visible: root.rememberToken; text: "Saved tokens are stored in an owner-only plaintext file."; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
               }
@@ -799,9 +827,9 @@ Ui.Panel {
               width: parent.width; spacing: Style.spacing.md; visible: root.showTranslation
               enabled: root.backendReady && !root.setupBusy
               Text { textFormat: Text.PlainText; text: "Translation"; color: Theme.Color.accent; font.family: Style.font.family; font.pixelSize: Style.font.body; font.bold: true }
-              Text { width: parent.width; text: "Read the text in one language and hear it in another. Off by default. Translation needs a translator: a local LLM server (llama.cpp, LM Studio, Ollama) or the offline NLLB-200 model. User Manual → Translation explains the setup."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+              Text { width: parent.width; text: "Read the text in one language and hear it in another. Off by default. Translation needs a translator: an LLM server you choose (llama.cpp llama-server, LM Studio, Ollama, or an HTTPS server) or the NLLB-200 model, which the reader runs itself. User Manual → Translation explains the setup."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
               Ui.SearchableDropdown { placeholderText: "Type to filter languages…"; id: translateToPicker; width: parent.width; label: "Speak in"; enabled: !root.enabledReader; options: root.translateOptions; value: root.config.translate_to || ""; onChanged: { root.set("translate_to", value); translateToPicker.value = Qt.binding(function() { return root.config.translate_to || "" }) } }
-              Ui.Dropdown { id: translatorPicker; width: parent.width; label: "Translator"; enabled: !root.enabledReader; options: [{value: "llm", label: "LLM server · llama.cpp, LM Studio, Ollama"}, {value: "nllb", label: "Offline NLLB-200 · 1.4 GB · non-commercial license"}]; value: root.config.translator || "llm"; onChanged: { root.set("translator", value); translatorPicker.value = Qt.binding(function() { return root.config.translator || "llm" }) } }
+              Ui.Dropdown { id: translatorPicker; width: parent.width; label: "Translator"; enabled: !root.enabledReader; options: [{value: "llm", label: "LLM server · llama.cpp, LM Studio, Ollama"}, {value: "nllb", label: "NLLB-200 · run by the reader · 1.4 GB · non-commercial license"}]; value: root.config.translator || "llm"; onChanged: { root.set("translator", value); translatorPicker.value = Qt.binding(function() { return root.config.translator || "llm" }) } }
               Column {
                 width: parent.width; spacing: Style.spacing.md; visible: (root.config.translator || "llm") === "llm"
                 Ui.Dropdown { id: presetPicker; width: parent.width; label: "Server"; enabled: !root.enabledReader; options: Object.keys(root.state.translator_endpoints || {}).map(function(k) { return {value: k, label: k + " · " + root.state.translator_endpoints[k]} }).concat([{value: "Custom", label: "Custom · any OpenAI-compatible server"}]); value: root.translatorPreset; onChanged: { if (value !== "Custom") root.set("translator_endpoint", root.state.translator_endpoints[value]); presetPicker.value = Qt.binding(function() { return root.translatorPreset }) } }
@@ -819,14 +847,14 @@ Ui.Panel {
                   Ui.Button { focusable: true; text: "Apply token"; bordered: true; enabled: !root.enabledReader && translatorToken.text.length > 0; onClicked: { root.request({command: "configure-translator-token", token: translatorToken.text, remember_token: root.rememberTranslatorToken}); translatorToken.text = "" } }
                   Ui.Button { focusable: true; text: "Clear token"; bordered: true; enabled: !root.enabledReader && root.state.translator_key_ready === true; onClicked: root.request({command: "configure-translator-token", token: "", remember_token: false}) }
                 }
-                Text { width: parent.width; text: "Remote HTTPS servers receive the recognized text. llama.cpp, LM Studio and Ollama on this computer keep it local."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                Text { width: parent.width; text: root.translationNotice(root.config.translator_endpoint); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
               }
               Column {
                 width: parent.width; spacing: Style.spacing.md; visible: root.config.translator === "nllb"
-                Text { width: parent.width; text: root.state.nllb_ready ? "Offline translator installed. It runs on this computer; the first page takes a few seconds to load the model." : "Downloads NLLB-200 1.3B (about 1.4 GB, checksum-verified) and its runtime. The model license (CC-BY-NC 4.0) allows non-commercial use only."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                Text { width: parent.width; text: root.state.nllb_ready ? "NLLB-200 translator installed. The reader runs it itself (no server); the first page takes a few seconds to load the model." : "Downloads NLLB-200 1.3B (about 1.4 GB, checksum-verified) and its runtime. The model license (CC-BY-NC 4.0) allows non-commercial use only."; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Commons.Color.foreground; font.family: Style.font.family; font.pixelSize: Style.font.caption }
                 Flow {
                   width: parent.width; spacing: Style.spacing.md
-                  Ui.Button { focusable: true; text: root.state.nllb_ready ? "Repair offline translator" : "Install offline translator"; bordered: true; enabled: !root.enabledReader && !root.state.installing_translator; onClicked: root.request({command: "install-translator"}) }
+                  Ui.Button { focusable: true; text: root.state.nllb_ready ? "Repair NLLB-200 translator" : "Install NLLB-200 translator"; bordered: true; enabled: !root.enabledReader && !root.state.installing_translator; onClicked: root.request({command: "install-translator"}) }
                   Ui.Button { focusable: true; text: "Cancel"; bordered: true; visible: root.state.installing_translator === true; onClicked: root.request({command: "cancel-translator-install"}) }
                 }
               }
@@ -845,11 +873,11 @@ Ui.Panel {
             Repeater {
               model: [
                 {title: "1. Reading Controls", body: "• ▶ Start, ❚❚ Pause and ■ Stop sit right under the summary. Right-click the bar icon to start or stop without opening the popup; the icon is green while reading.\n• First use: open Add / manage speech providers, choose Kokoro and a voice language, then Install Kokoro voice & reader. Test provider voice, then Use provider. Then Test voice or focus your text window and Start reading. Existing reader shortcuts can also be used; this plugin does not replace desktop shortcuts.\n• Pause/Resume controls playback; Read again restarts the current page.\n• Stop ends narration and reader-owned capture. Closing this popup leaves narration running.\n• On a subpage (provider setup, translation, this manual) Backspace returns to the reading controls; Esc closes the popup."},
-                {title: "2. Voice, Language & Speed", body: "• Choose the text language (51 languages) and a local voice for it. Kokoro speaks English, German, Spanish, French, Italian, Portuguese, Hindi, Japanese and Chinese; Piper covers all except Japanese.\n• Kokoro is the default local voice. Add / manage speech providers offers Kokoro and Piper installation, a Qwen file checklist, or a compatible speech server. Optional local voices appear only with their runtimes and models installed.\n• Online supports endpoint, model, voice and token configuration. Test provider voice, then Use provider. The active provider stays selected during setup.\n• Audio output chooses speakers or headphones for every provider. System default follows your desktop setting.\n• Set the speed with the slider under ▶ Start (0.60× to 2.00×; drag, click or scroll, or Tab to it and use ←/→). Reading controls save immediately."},
+                {title: "2. Voice, Language & Speed", body: "• Choose the text language (51 languages) and a voice for it. Kokoro speaks English, German, Spanish, French, Italian, Portuguese, Hindi, Japanese and Chinese; Piper covers all except Japanese.\n• Kokoro is the default voice. Add / manage speech providers offers Kokoro and Piper installation, a Qwen file checklist, or a compatible speech server. Optional voices appear only with their runtimes and models installed.\n• Speech server supports endpoint, model, voice and token configuration. The server receives the text being read and may pass it on to other services (for example a cloud model); Screen Narrator cannot check this. Test provider voice, then Use provider. The active provider stays selected during setup.\n• Audio output chooses speakers or headphones for every provider. System default follows your desktop setting.\n• Set the speed with the slider under ▶ Start (0.60× to 2.00×; drag, click or scroll, or Tab to it and use ←/→). Reading controls save immediately."},
                 {title: "3. Reading, PDF & Kindle", body: "• Follow active window and page changes enables continuous reading.\n• Kindle cropping skips the toolbar and margins.\n• In a PDF viewer (Evince, Papers) only the page is read: no toolbar, thumbnails or page numbers.\n• Automatic page turning advances Kindle and PDF pages after narration finishes and stops at the end of the document.\n• Manual page changes stop old speech and resume when the new text settles."},
                 {title: "4. Reading Area & Highlighting", body: "• Select area closes the popup so you can choose a region.\n• Reset area returns to the full active window.\n• Highlighting follows the current speech chunk and hides when another window has focus."},
-                {title: "5. Translation (optional)", body: "• Off by default. Turn it on under Translation → Speak in: the reader recognizes the text language and speaks the chosen language.\n• Set up a voice for the spoken language first: Add / manage speech providers… then uses that language.\n• Translator A — local LLM server (best quality, needs a GPU or patience):\n  – llama.cpp: install it (sudo pacman -S llama-cpp, or a GPU build from the llama.cpp releases), download an instruct GGUF model such as Gemma, Qwen or Llama, start it with  llama-server -m model.gguf --port 8080  and choose Server: llama.cpp.\n  – LM Studio: load a chat model, open Developer → Start server (port 1234), choose Server: LM Studio.\n  – Ollama: ollama pull gemma3 (or another chat model), keep ollama serve running, choose Server: Ollama.\n  – Refresh models lists the server's models; pick a chat/instruct model. Tokens are only for servers that require one.\n• Translator B — offline NLLB-200: Install offline translator downloads about 1.4 GB once. No server needed; runs on the CPU. License CC-BY-NC 4.0: non-commercial use only.\n• Test translation translates a sample sentence and shows the result without speaking.\n• Highlighting marks the original sentence while its translation is spoken. Remote HTTPS servers receive the recognized text."},
-                {title: "6. Troubleshooting & Privacy", body: "• No speech: verify narration is on, your text window has focus and the voice is installed.\n• Unwanted text: choose a smaller area or enable Kindle cropping.\n• OCR always runs locally. Local speech stays on this device; Online sends the recognized text to your selected provider.\n• F12 (no Ctrl, Shift, Alt or Super) saves a picture of this popup only to ~/Pictures/Screen Narrator and asks what is wrong; the note goes next to it. Nothing is sent anywhere. Panel → F12 saves a screenshot turns it off."}
+                {title: "5. Translation (optional)", body: "• Off by default. Turn it on under Translation → Speak in: the reader recognizes the text language and speaks the chosen language.\n• Set up a voice for the spoken language first: Add / manage speech providers… then uses that language.\n• Translator A — an LLM server you run or choose (best quality, needs a GPU or patience):\n  – llama.cpp: install it (sudo pacman -S llama-cpp, or a GPU build from the llama.cpp releases), download an instruct GGUF model such as Gemma, Qwen or Llama, start it with  llama-server -m model.gguf --port 8080  and choose Server: llama.cpp.\n  – LM Studio: load a chat model, open Developer → Start server (port 1234), choose Server: LM Studio.\n  – Ollama: ollama pull gemma3 (or another chat model), keep ollama serve running, choose Server: Ollama.\n  – Refresh models lists the server's models; pick a chat/instruct model. Tokens are only for servers that require one.\n• Translator B — NLLB-200: Install NLLB-200 translator downloads about 1.4 GB once. No server; the reader runs it on the CPU. License CC-BY-NC 4.0: non-commercial use only.\n• Test translation translates a sample sentence and shows the result without speaking.\n• Highlighting marks the original sentence while its translation is spoken. With Translator A the chosen server receives the recognized text; the popup names it and its address. It may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this."},
+                {title: "6. Troubleshooting & Where Text Goes", body: "• No speech: verify narration is on, your text window has focus and the voice is installed.\n• Unwanted text: choose a smaller area or enable Kindle cropping.\n• Text recognition is Tesseract, run by the reader; Kokoro, Piper and NLLB-200 are run by the reader too. A speech server or translation server you choose receives the recognized text; the popup names it and its address, and it may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this.\n• F12 (no Ctrl, Shift, Alt or Super) saves a picture of this popup only to ~/Pictures/Screen Narrator and asks what is wrong; the note goes next to it. Screen Narrator does not send it anywhere. Panel → F12 saves a screenshot turns it off."}
               ]
               delegate: Rectangle {
                 required property var modelData

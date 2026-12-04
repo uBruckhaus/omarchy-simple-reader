@@ -1,4 +1,4 @@
-"""Reading languages: OCR data, verified local voices and test sentences.
+"""Reading languages: OCR data, verified voices and test sentences.
 
 Piper voices are pinned to one rhasspy/piper-voices revision; the SHA256 values
 come from that revision's Hugging Face LFS metadata. Kokoro reads German with the
@@ -241,7 +241,7 @@ QWEN_LANGUAGES = ('zh', 'en', 'ja', 'ko', 'de', 'fr', 'ru', 'pt', 'es', 'it')
 # Japanese needs its own grapheme-to-phoneme step; installed only with a Japanese Kokoro voice.
 JAPANESE_MODULES = ('misaki', 'fugashi', 'unidic_lite', 'jaconv', 'mojimoji')
 
-# code: FLORES-200 language token of the offline NLLB-200 translator
+# code: FLORES-200 language token of the NLLB-200 translator
 NLLB = dict(ar='arb_Arab', bg='bul_Cyrl', bn='ben_Beng', ca='cat_Latn', cs='ces_Latn', cy='cym_Latn', da='dan_Latn', de='deu_Latn',
             el='ell_Grek', en='eng_Latn', es='spa_Latn', et='est_Latn', eu='eus_Latn', fa='pes_Arab', fi='fin_Latn', fr='fra_Latn',
             he='heb_Hebr', hi='hin_Deva', hu='hun_Latn', hy='hye_Armn', id='ind_Latn', it='ita_Latn', ja='jpn_Jpan',
@@ -303,7 +303,7 @@ def kokoro_voice_language(voice):
 
 
 def options():
-    """Languages for the popup, with the local engines that can be installed."""
+    """Languages for the popup, with the voice engines that can be installed."""
     return [dict(value=code, label=label(code), kokoro=code in KOKORO, piper=code in PIPER,
                  piper_mb=PIPER[code][4] if code in PIPER else 0)
             for code in sorted(LANGUAGES, key=lambda c: name(c))]

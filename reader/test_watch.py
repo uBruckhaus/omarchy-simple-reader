@@ -29,14 +29,18 @@ class WatchTests(unittest.TestCase):
     """The bar icon watches the reading state over one kept-open connection."""
 
     def subject(self):
-        subject = SimpleNamespace(enabled=True, paused=False, status='Reading', set_enabled=Mock())
+        subject = SimpleNamespace(enabled=True, paused=False, status='Reading', set_enabled=Mock(),
+                                  settings=dict(provider='Online', online_endpoint='https://speech.example.org/v1', translate_to=''))
         subject.answer = lambda client: Reader.answer(subject, client)
         return subject
 
     def test_watch_is_light_and_keeps_connection(self):
         subject, client = self.subject(), FakeClient({'command': 'watch', 'keep': True}, {'command': 'watch', 'keep': True})
         Reader.command(subject, client)
-        self.assertEqual(client.written, [dict(enabled=True, paused=False, status='Reading')] * 2)
+        sends = ('The text being read goes to the speech server at speech.example.org. That server may pass the text on '
+                 'to other services (for example a cloud model); Screen Narrator cannot check this.')
+        # The bar icon's tool tip names the server a right-click would send text to.
+        self.assertEqual(client.written, [dict(enabled=True, paused=False, status='Reading', sends=sends)] * 2)
         client.disconnectFromServer.assert_not_called()
 
     def test_plain_request_still_closes(self):

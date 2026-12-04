@@ -13,7 +13,7 @@ MANUAL = [
         'Right-click the tray icon for voice, speed, Read again, settings and quit.',
         'Middle-click the tray icon to pause or resume. Off stops speech and reader-owned work.']),
     ('2. Voice, Language & Speed', [
-        'Choose the text language and a local voice for it. Kokoro covers nine languages, Piper the others (51 in total).',
+        'Choose the text language and a voice for it. Kokoro covers nine languages, Piper the others (51 in total).',
         'Kokoro is the default neural engine; Piper Fast is the lower-latency option. Qwen voices can need a longer warm-up.',
         'Set reading speed from 0.6× to 2×. Save applies your changes; Cancel discards uncommitted settings.']),
     ('3. Continuous Reading, PDF & Kindle', [
@@ -27,11 +27,11 @@ MANUAL = [
         'Reset returns to the full active window.',
         'Highlight the passage being read follows the current speech chunk. It hides when another window has focus.',
         'Moving or resizing the source window clears old highlight positions until the next capture.']),
-    ('5. Troubleshooting & Local Processing', [
-        'No speech: check that narration is on, the correct window is focused, and the selected local voice is installed.',
+    ('5. Troubleshooting & Where Text Goes', [
+        'No speech: check that narration is on, the correct window is focused, and the selected voice is installed.',
         'Unwanted text: select a smaller reading area or enable Kindle cropping.',
         'Wrong pronunciation: check the text language and try another voice.',
-        'OCR and local speech run locally; configured online speech sends recognized text to your provider. Turning narration off stops reader-owned capture and speech processes.'])
+        'Text recognition (Tesseract) and the Kokoro, Piper and NLLB-200 engines are run by the reader. A speech server or translation server you configure receives the recognized text; it may pass the text on to other services (for example a cloud model), and Screen Narrator cannot check this. The popup and the tray tool tip name each such server with its address. Turning narration off stops reader-owned capture and speech processes.'])
 ]
 
 

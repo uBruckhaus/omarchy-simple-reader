@@ -1,4 +1,4 @@
-"""Optional translation before speech: a local or HTTPS LLM server, or offline NLLB-200."""
+"""Optional translation before speech: an LLM server (HTTPS, or HTTP on a loopback address), or NLLB-200 run in this process."""
 import contextlib
 import json
 import re
@@ -52,7 +52,7 @@ def nllb_ready(folder=MODEL_DIR):
 def translate_nllb(source, target, text, folder=MODEL_DIR):
     check_pair(source, target)
     if not nllb_ready(folder):
-        raise ValueError('Install the offline translator first')
+        raise ValueError('Install the NLLB-200 translator first')
     import ctranslate2
     from tokenizers import Tokenizer
     key = str(folder)

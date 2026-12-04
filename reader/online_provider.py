@@ -1,4 +1,4 @@
-"""OpenAI-compatible online speech, with private optional credentials."""
+"""OpenAI-compatible speech servers, with owner-only optional credentials."""
 import http.client
 import ipaddress
 import json
@@ -106,8 +106,8 @@ def connection_owned_by_user(local, peer, proc_net='/proc/net', uid=None):
 
 
 def not_sent(where):
-    return ValueError(f'Nothing sent: no server of yours listens on {where}. '
-                      'Start your local provider under your own user, or check the endpoint.')
+    return ValueError(f'Nothing sent: no server of your user account listens on {where}. '
+                      'Start the server under your own account, or check the address.')
 
 
 def connect_owned(address, timeout, source_address=None):
@@ -175,8 +175,9 @@ def api_request(endpoint, path, token, payload=None, limit=32 * 1024 * 1024, tim
     url = urllib.parse.urlsplit(base)
     handlers = [NoRedirect()]  # no redirects at all: the checked endpoint is the only one contacted
     if loopback_addresses(url.hostname):
-        # Local providers: never through an environment proxy, only to loopback IPs, and only
-        # to this user's own server: checked before connecting and again on the connected socket.
+        # Loopback addresses: never through an environment proxy, only to loopback IPs, and only
+        # to a listener of this user account, checked before connecting and again on the
+        # connected socket (this says nothing about where that server sends the text).
         if not loopback_owned_by_user(url.hostname, endpoint_port(url)):
             raise not_sent(url.netloc)
         handlers += [urllib.request.ProxyHandler({}), OwnedHTTPHandler(), OwnedHTTPSHandler()]

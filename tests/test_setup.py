@@ -966,10 +966,29 @@ class MigrationTests(unittest.TestCase):
             subprocess.Popen.assert_not_called()
             subprocess.run.assert_not_called()
 
+    def test_the_migration_runs_first_from_the_plugin_service_and_gates_the_widget(self):
+        root = Path(setup.__file__).resolve().parent
+        manifest = json.loads((root / 'manifest.json').read_text())
+        # A `service` entry point: the shell builds it as soon as the plugin is enabled, before
+        # any bar widget, also when the widget is not drawn.
+        self.assertEqual(manifest['entryPoints'].get('service'), 'Service.qml')
+        self.assertIn('service', manifest['kinds'])
+        service = (root / 'Service.qml').read_text()
+        self.assertIn('Component.onCompleted: migration.start()', service)
+        widget = (root / 'BarWidget.qml').read_text()
+        panel = (root / 'SimpleReaderPanel.qml').read_text()
+        self.assertNotIn('"--migrate"', widget)  # only Migration.qml starts it
+        # No action and no reader polling before the run has ended (polling only after success).
+        self.assertIn('if (!root.migrationDone) return', widget)
+        self.assertIn('function open() { if (root.migrationDone) panel.open() }', widget)
+        self.assertIn('running: root.migrationOk', widget)
+        self.assertIn('readonly property bool migrationDone: !!hostWidget && hostWidget.migrationDone === true', panel)
+        self.assertIn('if (bridge.running || !pending.length || !migrationDone) return', panel)
+
     def test_plugin_load_runs_the_migration_with_the_system_python(self):
         import subprocess
         root = Path(setup.__file__).resolve().parent
-        self.assertIn('["/usr/bin/python3", "-I", "-B", decodeURIComponent(Qt.resolvedUrl("setup_backend.py")', (root / 'BarWidget.qml').read_text())
+        self.assertIn('["/usr/bin/python3", "-I", "-B", decodeURIComponent(Qt.resolvedUrl("setup_backend.py")', (root / 'Migration.qml').read_text())
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder); launcher = home / '.local/bin/simple-reader'; launcher.parent.mkdir(parents=True)
             launcher.write_text(OLD_LAUNCHER.format(python='/x/python', reader='/x/reader.py'))

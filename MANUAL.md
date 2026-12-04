@@ -1,12 +1,12 @@
 # Screen Narrator user manual
 
-Click the headphones icon in the Omarchy bar to open reading controls; right-click it to start or stop reading directly. In the popup, **▶ Start**, **❚❚ Pause** and **■ Stop** sit right under the summary. Start begins local OCR narration of the active window, which then stays the book: you can work in other windows meanwhile, even over it, and the page is still read; the next page is turned once the book has the focus again (the reader waits with **Waiting for the reading window**). Closing the book stops reading. Stop ends it. Pause/Resume controls playback and Read again restarts with the window that has the focus now. Closing the popup leaves narration running.
+Click the headphones icon in the Omarchy bar to open reading controls; right-click it to start or stop reading directly. In the popup, **▶ Start**, **❚❚ Pause** and **■ Stop** sit right under the summary. Start begins OCR narration of the active window, which then stays the book: you can work in other windows meanwhile, even over it, and the page is still read; the next page is turned once the book has the focus again (the reader waits with **Waiting for the reading window**). Closing the book stops reading. Stop ends it. Pause/Resume controls playback and Read again restarts with the window that has the focus now. Closing the popup leaves narration running.
 
 Choose voice and text language (51 languages); set the reading speed (0.60×–2.00×) with the slider under the Start button: drag, click or scroll, or Tab to it and use ←/→; it is saved when you let go. Reading controls save immediately; provider setup applies after a successful test and Use provider. Enable following page changes, Kindle cropping, PDF page detection, page turning and passage highlighting as needed. Select area closes the popup before region selection; Reset area clears it.
 
-The integrated User Manual explains these controls in section cards. Existing reader shortcuts continue to work; this plugin does not install or replace shortcuts. The application launcher opens the bar popup. Speech engines and OCR stay in the existing local reader service.
+The integrated User Manual explains these controls in section cards. Existing reader shortcuts continue to work; this plugin does not install or replace shortcuts. The application launcher opens the bar popup. Speech engines and OCR run in the reader service (`ocrvox.service`).
 
-The **Panel** group sets the popup's **Corners** (like windows, 6 px, 12 px or square) and **F12 saves a screenshot** (on by default). With it on, F12 (no Ctrl, Shift, Alt or Super) saves a picture of the popup only, drawn by Qt, to `~/Pictures/Screen Narrator/` (private folder, `0600` files) and asks *What is wrong? (optional)*; Enter or Done saves the note next to it as `.txt`, Esc skips it. Nothing is sent anywhere. See the README for details.
+The **Panel** group sets the popup's **Corners** (like windows, 6 px, 12 px or square) and **F12 saves a screenshot** (on by default). With it on, F12 (no Ctrl, Shift, Alt or Super) saves a picture of the popup only, drawn by Qt, to `~/Pictures/Screen Narrator/` (owner-only folder, `0600` files) and asks *What is wrong? (optional)*; Enter or Done saves the note next to it as `.txt`, Esc skips it. Nothing is sent anywhere. See the README for details.
 
 ## Provider, voice and audio output
 
@@ -42,8 +42,8 @@ becomes available after a successful test and saves the new selection.
   drafted until activation. Automatic Qwen downloads are not provided. Chat models
   in Ollama or a chat server do not supply a speech voice.
 - **Speech server:** enter a server address, speech model, voice and optional token,
-  then test and activate the connection. Remote servers receive the text and may
-  charge for speech. A compatible localhost server can keep speech local.
+  then test and activate the connection. The server receives the text being read and
+  may charge for speech; the popup names it with its address. It may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this.
 
 Setup displays progress and supports cancellation outside system package
 transactions. Retry reuses verified downloads. Missing system packages request
@@ -52,7 +52,7 @@ Installing another language does not change the active provider or language.
 Setup also installs the Tesseract OCR data for the chosen language
 (`tesseract-data-<code>`). If Kokoro has no voice for a language, the popup offers
 Piper instead, and the reverse. Thai and Lithuanian are not offered yet, because no
-local voice here pronounces them correctly. A speech server can still read any language
+Kokoro or Piper voice pronounces them correctly. A speech server can still read any language
 your OCR data supports.
 
 **Advanced · files & maintenance** contains manual Piper/Qwen paths, Kokoro model
@@ -95,8 +95,11 @@ languages work.
    translation is on, setup installs and tests voices for the spoken language.
 2. **Translator.** Open **Translation**, choose *Speak in* and one translator:
 
-   **A. Local LLM server** (best quality; a GPU helps). Any OpenAI-compatible chat
-   server works. Recognized text stays on your computer when the server runs locally.
+   **A. An LLM server you run or choose** (best quality; a GPU helps). Any
+   OpenAI-compatible chat server works. It receives the recognized text; the popup
+   names it with its address (for example *llama-server at 127.0.0.1:8080*). It may
+   pass the text on to other services (for example a cloud model); Screen Narrator
+   cannot check this.
 
    | Server | Install | Start | Choose |
    | --- | --- | --- | --- |
@@ -107,13 +110,15 @@ languages work.
    Use an instruct/chat model; 2–4B models (Gemma, Qwen, Llama) translate well
    enough for reading along, larger ones read more naturally. **Refresh models**
    lists what the server offers. A token is needed only for servers that require
-   one; a remote server must use HTTPS and receives the recognized text. A local server
-   must run under your own user (`ollama serve`, not the system `ollama` service), or
-   nothing is sent.
+   one. A server that is not on a loopback address must use HTTPS. On a loopback address
+   (127.0.0.1, ::1, localhost) the listener must belong to your user account
+   (`ollama serve`, not the system `ollama` service), or nothing is sent; this check only
+   keeps another account's listener from getting the text, it says nothing about where
+   the server sends it. Models are listed only when you press **Refresh models**.
 
-   **B. Offline NLLB-200.** **Install offline translator** downloads Meta's NLLB-200
+   **B. NLLB-200.** **Install NLLB-200 translator** downloads Meta's NLLB-200
    1.3B model (OpenNMT CTranslate2 conversion, about 1.4 GB, SHA256-verified) and a
-   small runtime. It runs on the CPU without any server. Its license is
+   small runtime. The reader runs it on the CPU itself, without a server. Its license is
    **CC-BY-NC 4.0: non-commercial use only**.
 3. **Test translation** translates a sample sentence and shows the result without
    speaking. Then press **▶ Start** as usual.
@@ -124,9 +129,9 @@ with the server's message; turn translation off to read in the text language aga
 
 ## Online speech providers
 
-Open **Add / manage speech providers… → Speech server**, enter an HTTPS endpoint, choose or enter a speech model ID and voice ID, then enter an API key/bearer token if needed, **Test provider voice**, and **Use provider**. **Refresh models** is optional; enter the model manually when discovery is unavailable. The provider must support the [OpenAI-compatible speech request](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) at `/v1/audio/speech` with WAV output. Model discovery can also list chat models, so select a speech-capable model. HTTP is allowed only on loopback for local compatible servers; such a server must run under your own user, or nothing is sent.
+Open **Add / manage speech providers… → Speech server**, enter an HTTPS endpoint, choose or enter a speech model ID and voice ID, then enter an API key/bearer token if needed, **Test provider voice**, and **Use provider**. **Refresh models** is optional; enter the model manually when discovery is unavailable. The provider must support the [OpenAI-compatible speech request](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) at `/v1/audio/speech` with WAV output. Model discovery can also list chat models, so select a speech-capable model. Plain HTTP is allowed only to a loopback address (127.0.0.1, ::1, localhost), and only when the listener belongs to your user account, or nothing is sent; that check says nothing about where the server sends the text.
 
-OCR stays local. Online speech sends the text being read to the selected provider and can incur provider charges. Requests occur after ▶ Start or Test voice. Tokens remain in reader memory unless **Remember token on this device** is selected. Saved tokens are owner-only plaintext at `~/.config/kindle-reader/speech-credentials.json`, bound to the configured endpoint; they are not included in status responses, shell.json or process arguments. Clear token removes the stored token. Closing the popup leaves narration running; Stop cancels speech requests and playback.
+The speech server receives the text being read and can incur provider charges; the popup names it with its address, and it may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this. Requests occur after ▶ Start or Test voice. Tokens remain in reader memory unless **Remember token on this device** is selected. Saved tokens are owner-only plaintext at `~/.config/kindle-reader/speech-credentials.json`, bound to the configured endpoint; they are not included in status responses, shell.json or process arguments. Clear token removes the stored token. Closing the popup leaves narration running; Stop cancels speech requests and playback.
 
 ## Check for Kokoro model updates
 

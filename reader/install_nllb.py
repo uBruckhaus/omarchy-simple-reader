@@ -1,4 +1,4 @@
-"""Install the optional offline translator: pinned CTranslate2 runtime and NLLB-200 1.3B (int8)."""
+"""Install the optional NLLB-200 translator (run by the reader, no server): pinned CTranslate2 runtime and NLLB-200 1.3B (int8)."""
 import argparse
 import importlib.util
 import json
@@ -31,17 +31,17 @@ def install(progress=None):
         # Only a runtime setup built from the current lock may run pip or the translator.
         raise RuntimeError('The reader runtime needs repair: choose Set up reader runtime first.')
     if not lock_install.verified(sys.prefix, 'nllb'):
-        report('Installing offline translation runtime…')
+        report('Installing the NLLB-200 translation runtime…')
         lock_install.install(sys.executable, sys.prefix, 'nllb',
                              lambda argv: subprocess.run(argv, check=True, timeout=900, stdout=sys.stderr))
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     for name, digest in ASSETS:
         download_asset(name, BASE, digest, MODEL_DIR, report)
-    report('Checking offline translation…')
+    report('Checking the NLLB-200 translator…')
     from translator import translate_nllb
     if not translate_nllb('en', 'de', 'Hello.').strip():
-        raise ValueError('The offline translator returned no text')
-    report('Offline translator installed')
+        raise ValueError('The NLLB-200 translator returned no text')
+    report('NLLB-200 translator installed')
     return True
 
 
@@ -53,5 +53,5 @@ if __name__ == '__main__':
     try:
         sys.exit(0 if (nllb_ready() if args.check else install(args.progress)) else 1)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f'Offline translator installation failed: {error}', file=sys.stderr)
+        print(f'NLLB-200 translator installation failed: {error}', file=sys.stderr)
         sys.exit(1)

@@ -12,7 +12,7 @@ Ui.BarWidget {
   implicitHeight: button.implicitHeight
   readonly property bool opened: panel.opened
   readonly property bool popoutSwitchClosing: panel.popoutSwitchClosing
-  function open() { panel.open() }
+  function open() { if (root.migrationDone) panel.open() }
   function close() { panel.close() }
   function closeForPopoutSwitch() { panel.closeForPopoutSwitch() }
 
@@ -48,7 +48,12 @@ Ui.BarWidget {
     if (state.error) { legacy = true; return }
     if (state.enabled !== undefined) reading = state.enabled === true
     if (state.status) status = state.status
+    if (typeof state.sends === "string") sends = state.sends
   }
+  // The servers ▶ Start sends text to, with the forwarding warning (the popup's text once it has
+  // loaded, else the running reader's), shown in the tool tip before a right-click starts reading.
+  property string sends: ""
+  readonly property string sendNotice: panel.sendNotice !== "" ? panel.sendNotice : sends
   Connections { target: panel; function onStateChanged() { root.accept(panel.state) } }
 
   // Ask the reader service over its private socket. Connect only when the socket exists:
@@ -80,7 +85,7 @@ Ui.BarWidget {
     }
   }
   Timer {
-    interval: 2000; repeat: true; running: true; triggeredOnStart: true
+    interval: 2000; repeat: true; running: root.migrationOk; triggeredOnStart: true
     onTriggered: {
       root.ticks++
       if (service.connected) service.ask()
@@ -97,14 +102,27 @@ Ui.BarWidget {
     }
   }
 
-  // When the shell loads the plugin (after an update too), the launcher, shortcut target and
-  // service unit of earlier releases get the runtime receipt check before anything can use
-  // them: system Python, standard library only, starts nothing (setup_backend.py migrate()).
-  Process {
-    id: migration
-    command: ["/usr/bin/python3", "-I", "-B", decodeURIComponent(Qt.resolvedUrl("setup_backend.py").toString().replace(/^file:\/\//, "")), "--migrate"]
-    running: true
+  // The launcher, shortcut target and service unit of earlier releases get the runtime receipt
+  // check first (Migration.qml). The plugin's service (Service.qml) runs it when the shell loads
+  // the plugin, before this widget exists; until that run has ended the widget offers no action
+  // (clicks do nothing, the popup sends nothing) and it polls the reader only after a
+  // successful run. Under a bar that gives widgets no service, the widget runs it itself.
+  property var narratorService: null
+  function findService() {
+    var shell = root.bar ? root.bar.shell : null
+    var found = shell && typeof shell.serviceFor === "function" ? shell.serviceFor(root.moduleName) : null
+    if (found && found.migrationDone !== undefined) root.narratorService = found
+    return root.narratorService
   }
+  onBarChanged: findService()
+  Component.onCompleted: findService()
+  Timer { interval: 1500; running: true; onTriggered: if (!root.findService()) ownMigration.start() }
+  Migration { id: ownMigration }
+  readonly property bool migrationDone: narratorService ? narratorService.migrationDone === true : ownMigration.done
+  readonly property bool migrationOk: narratorService ? narratorService.migrationOk === true : ownMigration.ok
+  readonly property string migrationError: narratorService ? String(narratorService.migrationError || "") : ownMigration.error
+  readonly property string migrationLine: !migrationDone ? "Preparing: putting the reader's launchers under the runtime check…"
+    : !migrationOk ? "Launchers not yet under the runtime check (retrying): " + plain(migrationError || "unknown error") : ""
 
   SimpleReaderPanel { id: panel; bar: root.bar; anchorItem: button; hostWidget: root }
   Ui.BarIconButton {
@@ -114,8 +132,9 @@ Ui.BarWidget {
     text: ""
     active: root.reading
     activeColor: root.green
-    tooltipText: "Screen Narrator · " + root.plain(panel.state.status || root.status) + "\n" + panel.providerSummary.split("\n").map(root.plain).join("\n") + "\nClick: reading controls · Right-click: " + (root.reading ? "stop" : "start") + " reading"
+    tooltipText: "Screen Narrator · " + (root.migrationLine !== "" ? root.migrationLine + "\n" : root.plain(panel.state.status || root.status) + "\n") + panel.providerSummary.split("\n").map(root.plain).join("\n") + (root.sendNotice !== "" ? "\n" + root.sendNotice.split("\n").map(root.plain).join("\n") : "") + (root.migrationDone ? "\nClick: reading controls · Right-click: " + (root.reading ? "stop" : "start") + " reading" : "")
     onPressed: function(button) {
+      if (!root.migrationDone) return
       if (button === Qt.RightButton) panel.request({command: "toggle"})
       else panel.toggle()
     }

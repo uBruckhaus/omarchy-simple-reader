@@ -1,4 +1,4 @@
-"""One-shot private IPC and first-use setup for Screen Narrator."""
+"""One-shot IPC over the reader's owner-only socket, and first-use setup, for Screen Narrator."""
 import json
 import os
 import signal
@@ -187,7 +187,7 @@ def request(payload):
             config = json.loads((Path.home() / '.config/kindle-reader/settings.json').read_text())
         except (OSError, ValueError):
             config = {}
-        response = dict(enabled=False, status='Ready to set up local reading', settings=config)
+        response = dict(enabled=False, status='Ready to set up the reader', settings=config)
     else:
         try:
             response = socket_request(payload if command not in ('setup', 'cancel-setup') else {'command': 'status'})

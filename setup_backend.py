@@ -371,8 +371,9 @@ def own_text(path, markers):
 
 def migrate():
     """Puts the entry points earlier releases wrote under the receipt check, before anything
-    can start the runtime with them: run by the bar widget when the shell loads the plugin
-    (setup_backend.py --migrate) and inside the bridge before every request. Only files
+    can start the runtime with them: run by the plugin's service (Service.qml → Migration.qml,
+    setup_backend.py --migrate) when the shell loads the plugin, before the bar widget offers
+    any action, and inside the bridge before every request. Only files
     carrying this plugin's marker change (the old ones backed up, 0600): the
     ~/.local/bin/simple-reader launcher (target of the desktop entry, its actions and shortcut
     bindings) is rewritten with the check, the unchecked ~/.local/bin/kindle-kokoro-tts is
@@ -547,7 +548,7 @@ UMask=0077
 
 if __name__ == '__main__':
     os.umask(0o077)
-    if sys.argv[1:] == ['--migrate']:  # the bar widget, when the shell loads the plugin
+    if sys.argv[1:] == ['--migrate']:  # Migration.qml, when the shell loads the plugin
         try:
             changed = migrate()
         except Exception as error:

@@ -108,7 +108,7 @@ class TranslationReadinessTests(unittest.TestCase):
         with patch('reader.nllb_ready', return_value=True):
             check = self.checks(translator_model='')[0]
         self.assertIn('no translator is set up', check['problem'])
-        self.assertEqual([f['label'] for f in check['fixes']], ['Use the offline translator', 'Turn translation off', 'Use a translation server instead…'])
+        self.assertEqual([f['label'] for f in check['fixes']], ['Use the NLLB-200 translator', 'Turn translation off', 'Use a translation server instead…'])
         with patch('reader.nllb_ready', return_value=False):
             first = self.checks(translator_model='')[0]['fixes'][0]
         self.assertEqual(first['command'], 'install-translator')
@@ -151,16 +151,35 @@ class TranslationReadinessTests(unittest.TestCase):
         for value in [None, 42, '', 'not a url', 'http://example.org/v1']:
             self.assertFalse(reader.translator_reachable(value), value)
 
-    def test_remote_translation_server_models_only_on_click(self):
+    def test_translation_server_models_only_on_click_whatever_the_address(self):
+        # No server is contacted because its address is a loopback one: model lists only on a click.
         subject = SimpleNamespace(settings=dict(DEFAULTS, language='de', translate_to='en', translator='llm', translator_model='',
                                                 translator_endpoint='https://api.example.org/v1', provider='Online'),
                                   save=Mock(), translator_models_loading=False, refresh_translator_models=Mock())
         with patch('reader.nllb_ready', return_value=False), patch('reader.translator_reachable', return_value=True):
-            Reader.auto_configure(subject)
+            for endpoint in ('https://api.example.org/v1', 'http://127.0.0.1:8080/v1', 'http://localhost:11434/v1'):
+                subject.settings['translator_endpoint'] = endpoint
+                Reader.auto_configure(subject)
             subject.refresh_translator_models.assert_not_called()
-            subject.settings['translator_endpoint'] = 'http://127.0.0.1:8080/v1'
-            Reader.auto_configure(subject)
-            subject.refresh_translator_models.assert_called_once()
+
+    def test_send_notice_names_each_server_with_its_address_and_the_forwarding_warning(self):
+        import reader
+        self.assertEqual(reader.send_notice(dict(DEFAULTS, provider='Local', translate_to='')), '')
+        self.assertEqual(reader.send_notice(dict(DEFAULTS, provider='Local', translate_to='en', translator='nllb')), '')
+        llama = reader.send_notice(dict(DEFAULTS, provider='Local', translate_to='en', translator='llm',
+                                        translator_endpoint='http://127.0.0.1:8080/v1'))
+        self.assertEqual(llama, 'For translation the recognized text goes to llama-server at 127.0.0.1:8080. llama-server may '
+                                'pass the text on to other services (for example a cloud model); Screen Narrator cannot check this.')
+        both = reader.send_notice(dict(DEFAULTS, provider='Online', online_endpoint='https://user@speech.example.org/v1',
+                                       translate_to='en', translator='llm', translator_endpoint='http://localhost:9999/v1')).split('\n')
+        self.assertEqual(len(both), 2)
+        self.assertTrue(both[0].startswith('The text being read goes to the speech server at speech.example.org. That server may pass'))
+        self.assertTrue(both[1].startswith('For translation the recognized text goes to the translation server at localhost:9999. '
+                                           'The translation server may pass the text on'))
+        for line in both + [llama]:
+            self.assertIn('Screen Narrator cannot check this.', line)
+            for promise in (r'\blocal\b', 'offline', 'this computer', 'stays', 'private'):
+                self.assertNotRegex(line.lower(), promise)
 
 
 if __name__ == '__main__':
