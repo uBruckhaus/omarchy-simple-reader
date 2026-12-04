@@ -1,13 +1,22 @@
 """Hash-locked pip installs into the reader's private Python runtimes.
 
-Each runtime records which lock it was verified against: `<prefix>/.verified-<name>`
-holds the SHA256 of `lock-<name>.txt`. A runtime counts as ready for a lock only with a
-current marker; a runtime from an older release (or one changed by hand) is made again
-from the system Python by rebuild(), never trusted because its modules import.
+Each runtime records which lock it was verified against: the receipt
+`<prefix>/.verified-<name>` holds the SHA256 of `lock-<name>.txt` and the identity of the
+runtime folder it was written in (its inode). A runtime counts as ready for a lock only
+with a current receipt: read without following links, owned by this user and writable
+by no one else, matching the current lock and this very runtime folder. A runtime from
+an older release (or one replaced by hand) is made again from the system Python by
+rebuild(), never trusted because its modules import.
+
+Nothing outside a running reader starts a runtime's Python without this check: the
+launchers and the ocrvox.service condition run `/usr/bin/python3 -I lock_install.py
+check <prefix> <name>` first, the bridge calls verified() before it starts the service.
 Stdlib only: setup runs it with the system Python, the installers with the runtime's.
 """
 import hashlib
 import os
+import stat
+import sys
 from pathlib import Path
 import shutil
 import time
@@ -17,6 +26,9 @@ PIP = ('--disable-pip-version-check', '--require-hashes', '--only-binary=:all:',
 # Source packages without a CPython 3.14 wheel, built against lock-build.txt only.
 EXTRA = {'japanese': ('--no-binary=mojimoji', '--no-binary=unidic-lite', '--no-build-isolation')}
 NEEDS = {'japanese': ('build',)}
+NEEDS_SETUP = 'The reader runtime needs repair: choose Set up reader runtime first.'
+NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
+SYSTEM_PYTHON = '/usr/bin/python3'  # runs the receipt check, never a runtime's Python
 
 
 def lock_file(name):
@@ -31,11 +43,58 @@ def marker(prefix, name):
     return Path(prefix) / f'.verified-{name}'
 
 
-def verified(prefix, name):
+def _private(info):
+    """Owned by this user and writable by no one else."""
+    return info.st_uid == os.getuid() and not info.st_mode & 0o022
+
+
+def _receipt(prefix, name):
+    """(runtime identity, receipt bytes) without following links: the runtime folder must
+    be a real directory of this user, the receipt a small regular file of this user.
+    None when either is missing, a link, someone else's or otherwise unreadable."""
     try:
-        return marker(prefix, name).read_text().strip() == digest(name)
+        folder = os.open(prefix, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(folder)
+        if not _private(info):
+            return None
+        fd = os.open(marker(prefix, name).name, os.O_RDONLY | os.O_NONBLOCK | NOFOLLOW, dir_fd=folder)
+        try:
+            receipt = os.fstat(fd)
+            if not stat.S_ISREG(receipt.st_mode) or not _private(receipt) or receipt.st_size > 4096:
+                return None
+            return f'runtime {info.st_ino}', os.read(fd, 4097)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    finally:
+        os.close(folder)
+
+
+def verified(prefix, name):
+    """Whether `prefix` has a current receipt for lock `name` (see the module docstring).
+    Runs nothing from the runtime; callers check this before they start its Python."""
+    found = _receipt(prefix, name)
+    try:
+        return found is not None and found[1] == f'{digest(name)}\n{found[0]}\n'.encode()
     except OSError:
         return False
+
+
+def adopt(prefix, name):
+    """Setup only: a receipt of an earlier release (just the lock's SHA256, written after the
+    same hashed install) for the current lock is rewritten with this runtime's identity."""
+    found = _receipt(prefix, name)
+    try:
+        if found is not None and found[1] == f'{digest(name)}\n'.encode():
+            complete(prefix, name)
+            return True
+    except OSError:
+        pass
+    return False
 
 
 def install(python, prefix, name, run):
@@ -51,7 +110,20 @@ def install(python, prefix, name, run):
 
 
 def complete(prefix, name):
-    marker(prefix, name).write_text(digest(name) + '\n')
+    """Writes the receipt (atomically, 0600) after lock `name` was installed with its hashes."""
+    identity = os.lstat(prefix)
+    if not stat.S_ISDIR(identity.st_mode):
+        raise RuntimeError('The runtime folder is not a directory: ' + str(prefix))
+    target = marker(prefix, name)
+    temporary = target.with_name(f'.receipt-{os.getpid()}-{os.urandom(4).hex()}')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            output.write(f'{digest(name)}\nruntime {identity.st_ino}\n')
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def rebuild(prefix, name, run, base_python, backups):
@@ -77,3 +149,14 @@ def rebuild(prefix, name, run, base_python, backups):
         raise
     if old is not None:
         shutil.rmtree(old, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    # check PREFIX NAME: exit 0 only with a current receipt. The launchers and the
+    # ocrvox.service ExecCondition run this with the system Python before the runtime's.
+    if len(sys.argv) != 4 or sys.argv[1] != 'check' or not sys.argv[3].isalpha():
+        print('usage: lock_install.py check PREFIX NAME', file=sys.stderr)
+        sys.exit(2)
+    if not verified(sys.argv[2], sys.argv[3]):
+        print(NEEDS_SETUP, file=sys.stderr)
+        sys.exit(1)

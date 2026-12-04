@@ -27,6 +27,10 @@ PACKAGES = {'grim': 'grim', 'slurp': 'slurp', 'magick': 'imagemagick',
 MODULES = ('PySide6', 'kokoro_onnx', 'numpy', 'soundfile', 'onnxruntime')
 # Every pip install takes exact files from a lock with sha256 hashes (reader/lock-*.txt,
 # installed by reader/lock_install.py into a runtime made fresh from the system Python).
+# Nothing starts the runtime's Python before its lock receipt is checked: the launcher and
+# the service run this check with the system Python first and stop when it fails.
+CHECK = (lock_install.SYSTEM_PYTHON + ' -I %h/.local/share/kindle-reader/app/lock_install.py check '
+         '%h/.local/share/kindle-reader/venv base')
 current = None  # (helper process, its scope or None)
 phase = ''
 
@@ -43,9 +47,14 @@ def missing_packages(language):
     return list(dict.fromkeys(result))
 
 
+def runtime_verified():
+    """The runtime has a current receipt for this plugin's lock (nothing of it runs)."""
+    return lock_install.verified(DATA / 'venv', 'base') and (DATA / 'venv/bin/python').is_file()
+
+
 def runtime_ready():
     python = DATA / 'venv/bin/python'
-    if not python.is_file() or not lock_install.verified(DATA / 'venv', 'base'):
+    if not runtime_verified():
         return False
     code = 'import importlib.util; import sys; sys.exit(not all(importlib.util.find_spec(m) for m in ' + repr(MODULES) + '))'
     try:
@@ -223,7 +232,12 @@ def install_launcher(backup):
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             shutil.copy2(path, backup / path.name)
-    launcher.write_text('#!/usr/bin/env bash\n# Managed by ubruckhaus.simple-reader\nexec ' +
+    # The runtime starts only with a current lock receipt; otherwise setup has to repair it.
+    launcher.write_text('#!/usr/bin/env bash\n# Managed by ubruckhaus.simple-reader\n' +
+                        'if ! ' + lock_install.SYSTEM_PYTHON + ' -I ' + shlex.quote(str(DATA / 'app/lock_install.py')) +
+                        ' check ' + shlex.quote(str(DATA / 'venv')) + ' base; then\n' +
+                        '  notify-send -a "Screen Narrator" "Screen Narrator" ' +
+                        shlex.quote(lock_install.NEEDS_SETUP) + ' 2>/dev/null\n  exit 1\nfi\nexec ' +
                         shlex.quote(str(DATA / 'venv/bin/python')) + ' ' +
                         shlex.quote(str(DATA / 'app/reader.py')) + ' "$@"\n')
     launcher.chmod(0o755)
@@ -257,6 +271,10 @@ def install(language, backend_only=False, engine=None, ocr_language=None, transl
             run(['pkexec', 'pacman', '-S', '--needed', '--noconfirm', *packages], contained=False)
         report('Preparing private Python runtime…', 'runtime')
         python = DATA / 'venv/bin/python'
+        # Receipts of earlier releases (lock hash only) get this runtime's identity added.
+        for name in ('base', 'build', 'nllb', 'japanese'):
+            lock_install.adopt(DATA / 'venv', name)
+        lock_install.adopt(DATA / 'piper-runtime', 'piper')
         if not runtime_ready():
             # The reader runs from this runtime: stop it before the runtime is replaced.
             run(['systemctl', '--user', 'stop', 'ocrvox.service']) if existing else None
@@ -289,6 +307,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 [Service]
 Type=simple
+ExecCondition=''' + CHECK + '''
 ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
 Restart=on-failure
 RestartSec=3
@@ -312,6 +331,9 @@ UMask=0077
 # installer supervisors their 5 s TERM grace and the reaping after it.
 KillMode=control-group
 TimeoutStopSec=30
+# The runtime starts only with a current lock receipt (otherwise the start is skipped).
+ExecCondition=
+ExecCondition=''' + CHECK + '''
 ExecStart=
 ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
 Environment=OCRVOX_BAR_WIDGET=1

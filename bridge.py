@@ -7,8 +7,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from setup_backend import DATA, ROOT, missing_packages, runtime_ready, setup_state, setup_pid
+from setup_backend import DATA, ROOT, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
 import languages
+import lock_install
 
 COMMANDS = {'status', 'on', 'off', 'toggle', 'read', 'pause', 'select-area', 'clear-area',
             'configure', 'configure-token', 'online-models', 'install-kokoro',
@@ -83,6 +84,9 @@ def socket_request(payload):
                 break
             except (FileNotFoundError, ConnectionRefusedError):
                 if attempt == 0:
+                    # The service runs the private runtime: only with a current lock receipt.
+                    if not runtime_verified():
+                        raise ValueError(lock_install.NEEDS_SETUP)
                     subprocess.run(['systemctl', '--user', 'start', 'ocrvox.service'], check=True,
                                    timeout=10, stdout=subprocess.DEVNULL)
                 time.sleep(.1)
@@ -176,7 +180,7 @@ def request(payload):
     else:
         try:
             response = socket_request(payload if command not in ('setup', 'cancel-setup') else {'command': 'status'})
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
             if command != 'status':
                 raise
             response = dict(enabled=False, status='Reader could not start. Run setup to repair it. ' + str(error), settings={})

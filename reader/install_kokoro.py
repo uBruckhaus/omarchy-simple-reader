@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -82,10 +83,11 @@ def write_launcher():
             return
     launcher.parent.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).with_name('kokoro_tts.py').resolve()
-    launcher.write_text('#!' + sys.executable + '\n# Managed by ubruckhaus.simple-reader\n' +
-                        'import sys, runpy\n' +
-                        'sys.path.insert(0, ' + repr(str(source.parent)) + ')\n' +
-                        'runpy.run_path(' + repr(str(source)) + ', run_name="__main__")\n')
+    # Runs the runtime's Python only with a current lock receipt (checked by the system Python).
+    launcher.write_text('#!/usr/bin/env bash\n# Managed by ubruckhaus.simple-reader\n' +
+                        lock_install.SYSTEM_PYTHON + ' -I ' + shlex.quote(str(source.with_name('lock_install.py'))) +
+                        ' check ' + shlex.quote(sys.prefix) + ' base || exit 1\n' +
+                        'exec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(source)) + ' "$@"\n')
     launcher.chmod(0o755)
 
 

@@ -29,6 +29,26 @@ class EngineTests(unittest.TestCase):
             paths[2].unlink()
             self.assertFalse(voice_is_available('piper-custom', settings))
 
+    def test_managed_piper_voice_needs_a_current_piper_receipt(self):
+        import lock_install, reader
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder); (data / 'piper-runtime').mkdir()
+            code = next(key for key, value in reader.VOICES.items() if value[2].startswith('managed:'))
+            with patch.object(reader, 'DATA', data), patch('reader.engine_ready', return_value=True):
+                self.assertFalse(voice_is_available(code, {}))                       # missing
+                lock_install.complete(data / 'piper-runtime', 'piper')
+                self.assertTrue(voice_is_available(code, {}))                        # valid
+                with patch.object(lock_install, 'digest', return_value='0' * 64):
+                    self.assertFalse(voice_is_available(code, {}))                   # stale
+                # A chunk is not handed to an unverified Piper runtime either.
+                subject = SimpleNamespace(settings=dict(DEFAULTS, voice=code), queue=['next'], fail=Mock(), speech_task=Mock())
+                with patch.object(lock_install, 'digest', return_value='0' * 64):
+                    Reader.synthesize_chunk(subject, 'text', data / 'a.wav', data / 'a.txt')
+                subject.fail.assert_called_once()
+                self.assertIn('Set up reader runtime', subject.fail.call_args.args[0])
+                subject.speech_task.assert_not_called()
+                self.assertEqual(subject.queue, [])
+
     def test_voice_preview_does_not_scan_or_turn_page(self):
         subject = SimpleNamespace(enabled=False, settings=DEFAULTS.copy(), stop_speech=Mock(), pump_pipeline=Mock())
         with patch('reader.voice_is_available', return_value=True):

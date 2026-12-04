@@ -77,9 +77,19 @@ Nothing is installed when the plugin is added. Setup runs only when you press **
   and refuses a file whose bytes differ. Only wheels are accepted, except `mojimoji` (no CPython 3.14
   wheel) and `unidic-lite` (data only), which are built from their hashed source packages against the
   locked `setuptools`, `wheel` and `Cython` without fetching other build tools (this needs a C++
-  compiler). The locks are made for CPython 3.14 on Linux x86_64 by `update-locks.sh`. Each runtime
-  records the SHA256 of the lock it was installed from (`.verified-<lock>`). A runtime without a current
-  record (for example from an older release) is never upgraded in place or trusted because its modules
+  compiler). The locks are made for CPython 3.14 on Linux x86_64 by `update-locks.sh`. After a
+  successful install each runtime gets a receipt (`.verified-<lock>`, mode 0600) with the SHA256 of the
+  lock it was installed from and the identity (inode) of its runtime folder. Nothing starts a runtime's
+  Python before that receipt is checked with the system Python: read without following links, owned by
+  you and writable by no one else, matching the current lock and this runtime folder. The
+  `simple-reader` launcher and the `kindle-kokoro-tts` launcher run `/usr/bin/python3 -I
+  lock_install.py check …` first and stop with a notification; `ocrvox.service` has the same check as
+  `ExecCondition=`, so the service is skipped instead of started; the popup starts the service only
+  after the same check and otherwise shows **The reader runtime needs repair: choose Set up reader
+  runtime first.**; the reader uses the Piper runtime only with its own current receipt. After updating
+  from 0.8.6 or earlier the popup asks for setup once: it writes the checked launcher and service and
+  adds the runtime identity to the old receipts (lock SHA256 only) without reinstalling anything. A runtime without a current receipt (for example
+  from an older lock) is never upgraded in place or trusted because its modules
   import: setup moves it aside, makes a new one with the system Python's `venv` module (interpreter and
   `pip` from the Arch `python` package), installs the lock into it and then deletes the old one (or puts
   it back if the install fails; if setup is cancelled in that step, the old runtime stays in

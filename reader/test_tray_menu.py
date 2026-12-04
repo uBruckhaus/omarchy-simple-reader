@@ -154,7 +154,8 @@ class ManagedPiperTests(unittest.TestCase):
     def test_installed_basque_voice_is_offered_and_chosen(self):
         import reader
         ready = lambda settings, engine: engine == 'piper' and str(settings.get('piper_model', '')).endswith('eu_ES-antton-medium.onnx')
-        with patch('reader.engine_ready', side_effect=ready):
+        # (a verified Piper runtime)
+        with patch('reader.engine_ready', side_effect=ready), patch('lock_install.verified', return_value=True):
             voices = reader.available_voices('eu', {})
             self.assertIn('piper-eu', voices)
             self.assertEqual(voices['piper-eu'][0], 'Antton · Piper')

@@ -22,6 +22,7 @@ from engine_config import PATH_KEYS, normalize_path, engine_files, engine_ready
 from kokoro_updates import model_paths
 from audio_output import outputs, validate_output, playback_output
 from install_piper import installed_settings
+import lock_install
 import languages
 from languages import KOKORO, PIPER, kokoro_voice_language
 from translator import nllb_ready
@@ -101,7 +102,9 @@ def voice_is_available(key, settings=None):
             return False
         return all(present(path) for path in model_paths(kokoro_voice_language(reference) or 'en'))
     if engine == 'piper' and reference.startswith('managed:'):
-        return engine_ready(installed_settings(DATA, reference.split(':', 1)[1]), 'piper')
+        # The separate Piper runtime runs only with a current lock receipt.
+        return (lock_install.verified(DATA / 'piper-runtime', 'piper') and
+                engine_ready(installed_settings(DATA, reference.split(':', 1)[1]), 'piper'))
     if engine == 'piper':
         return executable(DATA / 'venv/bin/piper') and all(present(DATA / 'voices' / name) for name in (reference, reference + '.json'))
     if engine == 'qwen':
@@ -1539,6 +1542,11 @@ class Reader(QObject):
         _, engine, reference = VOICES[self.settings['voice']]
         online_payload = None
         custom_files = engine_files(self.settings, engine) if reference == 'custom' else None
+        if reference.startswith('managed:') and self.settings.get('provider', 'Local') != 'Online':
+            if not lock_install.verified(DATA / 'piper-runtime', 'piper'):
+                self.queue.clear()
+                self.fail('Voice generation failed. Press ▶ Start to retry.\n' + lock_install.NEEDS_SETUP)
+                return
         if reference.startswith('managed:'):
             managed = installed_settings(DATA, reference.split(':', 1)[1])
             custom_files = [Path(managed['piper_runner']), Path(managed['piper_model']), Path(managed['piper_config'])]
