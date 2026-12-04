@@ -63,6 +63,30 @@ class EngineTests(unittest.TestCase):
                 self.assertTrue(reader.piper_runner_allowed(data / 'app/../piper-runtime/bin/piper'))
                 self.assertFalse(reader.piper_runner_allowed(data / 'backups/old/bin/piper'))
                 self.assertTrue(reader.piper_runner_allowed('/usr/bin/piper'))      # your own Piper elsewhere
+                # A symlink inside the data folder pointing outside it never bypasses the receipt check.
+                with tempfile.TemporaryDirectory() as outside:
+                    ext = Path(outside) / 'piper'
+                    ext.write_text('#!/bin/sh\n')
+                    (runtime / 'bin/piper').symlink_to(ext)
+                    self.assertFalse(reader.piper_runner_allowed(runner))
+                    self.assertFalse(voice_is_available(code, {}))
+                    self.assertFalse(voice_is_available('piper-custom', custom))
+                    subject = SimpleNamespace(settings=dict(DEFAULTS, voice='piper-custom', **custom), queue=['next'],
+                                              fail=Mock(), speech_task=Mock())
+                    Reader.synthesize_chunk(subject, 'text', data / 'a.wav', data / 'a.txt')
+                    subject.fail.assert_called_once()
+                    subject.speech_task.assert_not_called()
+                    (runtime / 'bin/piper').unlink()
+                    # Symlinked piper-runtime folder pointing outside DATA is also refused.
+                    ext_rt = Path(outside) / 'ext-rt'
+                    (ext_rt / 'bin').mkdir(parents=True)
+                    (ext_rt / 'bin/piper').write_text('#!/bin/sh\n')
+                    import shutil
+                    shutil.rmtree(runtime)
+                    runtime.symlink_to(ext_rt)
+                    self.assertFalse(reader.piper_runner_allowed(runner))
+                    self.assertFalse(voice_is_available(code, {}))
+                    self.assertFalse(voice_is_available('piper-custom', custom))
 
     def test_japanese_voice_needs_its_dictionary_receipt(self):
         import lock_install, reader, kokoro_compat

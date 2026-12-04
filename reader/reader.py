@@ -76,14 +76,20 @@ def speech_language(settings):
 def piper_runner_allowed(runner):
     """A Piper runner inside the reader's data folder runs only from one of its runtimes with
     that runtime's current lock receipt (venv: base, piper-runtime: piper); anything else
-    there (backups, half-made runtimes, links into them) never runs. A Piper of your own
-    elsewhere is your choice. The path is resolved first, so links and .. cannot hide it."""
+    there (backups, half-made runtimes, links into or out of them) never runs. A Piper of your
+    own elsewhere is your choice. Both the lexical path and the resolved target are checked."""
+    if not runner:
+        return False
     try:
+        lexical = Path(os.path.normpath(os.path.abspath(runner)))
+        raw_data = Path(os.path.normpath(os.path.abspath(DATA)))
         real = Path(os.path.realpath(runner))
         data = Path(os.path.realpath(DATA))
     except (OSError, ValueError):
         return False
-    if real != data and data not in real.parents:
+    inside_lexical = lexical in (raw_data, data) or raw_data in lexical.parents or data in lexical.parents
+    inside_real = real == data or data in real.parents
+    if not inside_lexical and not inside_real:
         return True
     for folder, lock in (('venv', 'base'), ('piper-runtime', 'piper')):
         if data / folder in real.parents:
