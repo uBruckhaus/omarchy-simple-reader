@@ -115,7 +115,7 @@ Ui.Panel {
   // address, and that Screen Narrator cannot see what that server does with the text.
   function serverAddress(endpoint) {
     var text = String(endpoint || "").trim()
-    var match = text.match(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?([^\/?#]+)/)
+    var match = text.match(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\/?#]*@)?([^\/?#]+)/)
     var addr = (match ? match[1] : text).replace(/[<>&\u0000-\u001f\u007f]+/g, " ").trim()
     return addr.length > 100 ? addr.slice(0, 99) + "…" : addr
   }

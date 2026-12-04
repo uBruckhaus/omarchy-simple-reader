@@ -141,9 +141,10 @@ Ui.BarWidget {
     : !migrationOk ? "Launchers not yet under the runtime check (retrying): " + plain(migrationError || "unknown error") : ""
 
   // Right-click starts/stops directly only once the reader service is running and has reported
-  // where text goes (or the popup has loaded it); while stopped, right-click opens the popup
-  // first so configured speech/translation servers and their warning are shown before reading.
-  readonly property bool canQuickToggle: root.migrationDone && service.connected && (root.watched || panel.loaded)
+  // where text goes over watch; while stopped (or on an un-upgraded backend without watch sends),
+  // right-click opens the popup first so configured speech/translation servers and their warning
+  // are shown before reading.
+  readonly property bool canQuickToggle: root.migrationDone && service.connected && root.watched
   SimpleReaderPanel { id: panel; bar: root.bar; anchorItem: button; hostWidget: root }
   Ui.BarIconButton {
     id: button
