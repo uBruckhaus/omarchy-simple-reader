@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from setup_backend import DATA, ROOT, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
+from setup_backend import DATA, ROOT, app_sources, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
 import languages
 import lock_install
 
@@ -107,9 +107,8 @@ def socket_request(payload):
 def readiness(language):
     app = DATA / 'app'
     current = True
-    for source in (ROOT / 'reader').glob('*.py'):
-        if source.name.startswith('test_'):
-            continue
+    # Every file setup installs, locks included: a changed lock asks for setup too.
+    for source in app_sources(ROOT / 'reader'):
         try:
             if source.read_bytes() != (app / source.name).read_bytes():
                 current = False

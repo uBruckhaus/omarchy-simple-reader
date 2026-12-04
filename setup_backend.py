@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import selectors
 import shlex
@@ -27,10 +28,12 @@ PACKAGES = {'grim': 'grim', 'slurp': 'slurp', 'magick': 'imagemagick',
 MODULES = ('PySide6', 'kokoro_onnx', 'numpy', 'soundfile', 'onnxruntime')
 # Every pip install takes exact files from a lock with sha256 hashes (reader/lock-*.txt,
 # installed by reader/lock_install.py into a runtime made fresh from the system Python).
-# Nothing starts the runtime's Python before its lock receipt is checked: the launcher and
-# the service run this check with the system Python first and stop when it fails.
-CHECK = (lock_install.SYSTEM_PYTHON + ' -I %h/.local/share/kindle-reader/app/lock_install.py check '
-         '%h/.local/share/kindle-reader/venv base')
+# Nothing starts the runtime's Python before its lock receipt is checked against this
+# plugin's current locks: the launcher and the service run check_command() with the system
+# Python first and stop when it fails.
+SAFE_PATH = re.compile(r'[A-Za-z0-9._/+-]+')
+KOKORO_LAUNCHER_MARKERS = ('Kindle Reader Kokoro-82M TTS Wrapper', 'Managed by Read Aloud',
+                           'Managed by ubruckhaus.simple-reader')
 current = None  # (helper process, its scope or None)
 phase = ''
 
@@ -45,6 +48,27 @@ def missing_packages(language):
     else:
         result.extend('tesseract-data-' + lang for lang in dict.fromkeys(('eng', languages.ocr_language(language))))
     return list(dict.fromkeys(result))
+
+
+def app_sources(reader):
+    """The files setup installs into DATA/app (and the bridge compares with the installed ones)."""
+    return sorted(source for source in Path(reader).iterdir()
+                  if (source.suffix in ('.py', '.qml') or (source.name.startswith('lock-') and source.suffix == '.txt'))
+                  and not source.name.startswith('test_'))
+
+
+def locks():
+    """This plugin's lock folder, spelled so it needs no quoting in a unit or shell line."""
+    folder = str(ROOT / 'reader')
+    if not SAFE_PATH.fullmatch(folder):
+        raise RuntimeError('Move the plugin to a folder whose path has only letters, digits and . _ + - /')
+    return folder
+
+
+def check_command():
+    """The receipt check of the base runtime against this plugin's current lock."""
+    return (lock_install.SYSTEM_PYTHON + ' -I ' + locks() + '/lock_install.py check '
+            '%h/.local/share/kindle-reader/venv base')
 
 
 def runtime_verified():
@@ -232,9 +256,11 @@ def install_launcher(backup):
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             shutil.copy2(path, backup / path.name)
-    # The runtime starts only with a current lock receipt; otherwise setup has to repair it.
+    # The runtime starts only with a receipt for the plugin's current lock; otherwise setup
+    # has to repair it. The reader checks its other runtimes against the same locks.
     launcher.write_text('#!/usr/bin/env bash\n# Managed by ubruckhaus.simple-reader\n' +
-                        'if ! ' + lock_install.SYSTEM_PYTHON + ' -I ' + shlex.quote(str(DATA / 'app/lock_install.py')) +
+                        'export SCREEN_NARRATOR_LOCKS=' + locks() + '\n' +
+                        'if ! ' + lock_install.SYSTEM_PYTHON + ' -I ' + locks() + '/lock_install.py' +
                         ' check ' + shlex.quote(str(DATA / 'venv')) + ' base; then\n' +
                         '  notify-send -a "Screen Narrator" "Screen Narrator" ' +
                         shlex.quote(lock_install.NEEDS_SETUP) + ' 2>/dev/null\n  exit 1\nfi\nexec ' +
@@ -242,6 +268,16 @@ def install_launcher(backup):
                         shlex.quote(str(DATA / 'app/reader.py')) + ' "$@"\n')
     launcher.chmod(0o755)
     desktop.write_text(template)
+    # Earlier releases wrote ~/.local/bin/kindle-kokoro-tts, which started the runtime's Python
+    # unchecked. The reader speaks through its own worker; the launcher is removed (backed up).
+    old = Path.home() / '.local/bin/kindle-kokoro-tts'
+    try:
+        text = old.read_text() if old.is_file() and not old.is_symlink() else ''
+    except (OSError, UnicodeError):
+        text = ''
+    if any(marker in text for marker in KOKORO_LAUNCHER_MARKERS):
+        shutil.copy2(old, backup / old.name)
+        old.unlink()
 
 
 def install(language, backend_only=False, engine=None, ocr_language=None, translator=None):
@@ -253,6 +289,7 @@ def install(language, backend_only=False, engine=None, ocr_language=None, transl
         backend_only = True
     if engine == 'piper' and language not in languages.PIPER:
         raise ValueError('Piper has no voice for this language; use Kokoro')
+    locks()  # the unit and launcher name this folder: refuse before anything changes
     DATA.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
     lock = os.open(DATA / 'setup.lock', flags, 0o600)
@@ -286,9 +323,7 @@ def install(language, backend_only=False, engine=None, ocr_language=None, transl
         run(['systemctl', '--user', 'stop', 'ocrvox.service']) if existing else None
         app = DATA / 'app'
         app.mkdir(exist_ok=True)
-        for source in (ROOT / 'reader').iterdir():
-            if not (source.suffix in ('.py', '.qml') or (source.name.startswith('lock-') and source.suffix == '.txt')) or source.name.startswith('test_'):
-                continue
+        for source in app_sources(ROOT / 'reader'):
             target = app / source.name
             if target.exists():
                 shutil.copy2(target, backup / source.name)
@@ -307,7 +342,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 [Service]
 Type=simple
-ExecCondition=''' + CHECK + '''
+ExecCondition=''' + check_command() + '''
 ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
 Restart=on-failure
 RestartSec=3
@@ -333,11 +368,12 @@ KillMode=control-group
 TimeoutStopSec=30
 # The runtime starts only with a current lock receipt (otherwise the start is skipped).
 ExecCondition=
-ExecCondition=''' + CHECK + '''
+ExecCondition=''' + check_command() + '''
 ExecStart=
 ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
 Environment=OCRVOX_BAR_WIDGET=1
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=SCREEN_NARRATOR_LOCKS=''' + locks() + '''
 '''
         override_text += ''.join(line + '\n' for line in kept)
         override.write_text(override_text)

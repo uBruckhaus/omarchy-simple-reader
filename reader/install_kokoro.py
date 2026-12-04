@@ -4,7 +4,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -71,26 +70,6 @@ def download_asset(name, base, digest, folder, report):
         Path(temporary).unlink(missing_ok=True)
 
 
-def write_launcher():
-    launcher = Path.home() / '.local/bin/kindle-kokoro-tts'
-    if launcher.exists():
-        try:
-            previous = launcher.read_text()
-        except (OSError, UnicodeError):
-            return
-        markers = ('Kindle Reader Kokoro-82M TTS Wrapper', 'Managed by Read Aloud', 'Managed by ubruckhaus.simple-reader')
-        if not any(marker in previous for marker in markers):
-            return
-    launcher.parent.mkdir(parents=True, exist_ok=True)
-    source = Path(__file__).with_name('kokoro_tts.py').resolve()
-    # Runs the runtime's Python only with a current lock receipt (checked by the system Python).
-    launcher.write_text('#!/usr/bin/env bash\n# Managed by ubruckhaus.simple-reader\n' +
-                        lock_install.SYSTEM_PYTHON + ' -I ' + shlex.quote(str(source.with_name('lock_install.py'))) +
-                        ' check ' + shlex.quote(sys.prefix) + ' base || exit 1\n' +
-                        'exec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(source)) + ' "$@"\n')
-    launcher.chmod(0o755)
-
-
 def install(language, progress=None, check_only=False):
     if language not in KOKORO:
         raise ValueError('Kokoro has no voice for this language; use Piper')
@@ -109,7 +88,7 @@ def install(language, progress=None, check_only=False):
     active = active_models().get(language, {})
     if check_only:
         if active:
-            return dependencies and all(valid_asset(path, active.get('digests', {}).get(path.name, '')) for path in model_paths(language))
+            return dependencies and (japanese_ready or not japanese) and all(valid_asset(path, active.get('digests', {}).get(path.name, '')) for path in model_paths(language))
         return dependencies and (japanese_ready or not japanese) and all(valid_asset(folder / name, digest) for name, _, digest in ASSETS[language])
     folder.mkdir(parents=True, exist_ok=True)
     def pip(argv, timeout):
@@ -129,7 +108,6 @@ def install(language, progress=None, check_only=False):
     else:
         for asset in ASSETS[language]:
             download_asset(*asset, folder, report)
-    write_launcher()
     report('Kokoro installed. Select a voice to start reading.')
     return True
 

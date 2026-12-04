@@ -81,14 +81,22 @@ Nothing is installed when the plugin is added. Setup runs only when you press **
   successful install each runtime gets a receipt (`.verified-<lock>`, mode 0600) with the SHA256 of the
   lock it was installed from and the identity (inode) of its runtime folder. Nothing starts a runtime's
   Python before that receipt is checked with the system Python: read without following links, owned by
-  you and writable by no one else, matching the current lock and this runtime folder. The
-  `simple-reader` launcher and the `kindle-kokoro-tts` launcher run `/usr/bin/python3 -I
-  lock_install.py check …` first and stop with a notification; `ocrvox.service` has the same check as
-  `ExecCondition=`, so the service is skipped instead of started; the popup starts the service only
-  after the same check and otherwise shows **The reader runtime needs repair: choose Set up reader
-  runtime first.**; the reader uses the Piper runtime only with its own current receipt. After updating
-  from 0.8.6 or earlier the popup asks for setup once: it writes the checked launcher and service and
-  adds the runtime identity to the old receipts (lock SHA256 only) without reinstalling anything. A runtime without a current receipt (for example
+  you and writable by no one else, matching this plugin's current lock (`reader/lock-*.txt` in the
+  plugin folder, not the copies in `~/.local/share/kindle-reader/app`) and this runtime folder. The
+  `simple-reader` launcher runs `/usr/bin/python3 -I <plugin>/reader/lock_install.py check …` first
+  and otherwise stops with a notification; `ocrvox.service` has the same check as `ExecCondition=`, so
+  the service is skipped instead of started; the popup starts the service only after the same check
+  and otherwise shows **The reader runtime needs repair: choose Set up reader runtime first.** The
+  launcher and the service pass the plugin's lock folder to the reader (`SCREEN_NARRATOR_LOCKS`), so it
+  checks its Piper runtime, Japanese dictionary and offline translator against the current locks too:
+  a Piper program inside `~/.local/share/kindle-reader` runs only from `venv` or `piper-runtime` with
+  that runtime's current receipt (also when chosen as a custom Piper), and a Japanese Kokoro voice is
+  offered only with a current Japanese receipt. A plugin update with a new lock therefore stops the
+  affected runtime until setup has run. The plugin folder's path may contain only letters, digits and `. _ + - /`
+  (setup refuses others). After updating from 0.8.6 or earlier the popup asks for setup once: it writes
+  the checked launcher and service, removes the old `~/.local/bin/kindle-kokoro-tts` launcher (backed
+  up; the reader speaks Kokoro through its own worker) and adds the runtime identity to the old
+  receipts (lock SHA256 only) without reinstalling anything. A runtime without a current receipt (for example
   from an older lock) is never upgraded in place or trusted because its modules
   import: setup moves it aside, makes a new one with the system Python's `venv` module (interpreter and
   `pip` from the Arch `python` package), installs the lock into it and then deletes the old one (or puts

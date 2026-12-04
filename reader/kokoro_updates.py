@@ -10,7 +10,7 @@ import re
 import tempfile
 import sys
 import urllib.request
-from install_kokoro import ASSETS, download_asset, valid_asset, write_launcher
+from install_kokoro import ASSETS, download_asset, valid_asset
 from languages import KOKORO, kokoro_family
 
 FOLDER = Path.home() / '.local/share/kindle-reader/kokoro'
@@ -149,7 +149,6 @@ def update(language, progress=None):
     state = active_models()
     state[language] = dict(folder=str(destination.relative_to(FOLDER)), revision=revision,
                            digests={a[0]: a[2] for a in assets})
-    write_launcher()
     atomic_json(ACTIVE, state)
     report('Model update installed')
     return dict(language=language, revision=revision, available=False, message='Model update installed')

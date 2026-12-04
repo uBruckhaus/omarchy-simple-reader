@@ -8,9 +8,12 @@ by no one else, matching the current lock and this very runtime folder. A runtim
 an older release (or one replaced by hand) is made again from the system Python by
 rebuild(), never trusted because its modules import.
 
-Nothing outside a running reader starts a runtime's Python without this check: the
-launchers and the ocrvox.service condition run `/usr/bin/python3 -I lock_install.py
-check <prefix> <name>` first, the bridge calls verified() before it starts the service.
+The current locks are the plugin checkout's (`<plugin>/reader/lock-*.txt`), never the
+copies setup leaves in the installed app: the launcher and the ocrvox.service condition
+run `/usr/bin/python3 -I <plugin>/reader/lock_install.py check <prefix> <name>` before a
+runtime's Python, the bridge calls verified() before it starts the service, and the
+installed reader gets the plugin's lock folder as SCREEN_NARRATOR_LOCKS (from the service
+and the launcher), so a plugin update with a new lock makes every check fail until setup.
 Stdlib only: setup runs it with the system Python, the installers with the runtime's.
 """
 import hashlib
@@ -31,8 +34,12 @@ NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 SYSTEM_PYTHON = '/usr/bin/python3'  # runs the receipt check, never a runtime's Python
 
 
+# The plugin's reader/ folder (see the module docstring); this folder when run from there.
+LOCKS = Path(os.environ.get('SCREEN_NARRATOR_LOCKS') or HERE)
+
+
 def lock_file(name):
-    return HERE / f'lock-{name}.txt'
+    return LOCKS / f'lock-{name}.txt'
 
 
 def digest(name):

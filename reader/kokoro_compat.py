@@ -4,7 +4,11 @@ kokoro-onnx 0.4.4–0.4.7 sends the speed input as int32 to exports that take
 `input_ids` (the standard v1.0 model), which expect float32. ONNX Runtime then
 rejects every request, so only the German Martin export worked on fresh installs.
 """
+import sys
+
 import numpy as np
+
+import lock_install
 
 
 class FloatSpeedSession:
@@ -43,6 +47,9 @@ _JAPANESE = []
 def japanese_phonemes(text):
     """Kanji-aware Japanese phonemes (misaki + UniDic); espeak reads kanji as 'Chinese letter'."""
     if not _JAPANESE:
+        # The dictionary is imported only with a current receipt of its own lock.
+        if not lock_install.verified(sys.prefix, 'japanese'):
+            raise RuntimeError('The Japanese dictionary needs repair: choose Set up automatically for the Japanese voice.')
         from misaki import ja
         _JAPANESE.append(ja.JAG2P())
     result = _JAPANESE[0](text)

@@ -29,25 +29,53 @@ class EngineTests(unittest.TestCase):
             paths[2].unlink()
             self.assertFalse(voice_is_available('piper-custom', settings))
 
-    def test_managed_piper_voice_needs_a_current_piper_receipt(self):
+    def test_piper_from_the_data_folder_needs_its_runtime_receipt(self):
         import lock_install, reader
         with tempfile.TemporaryDirectory() as folder:
-            data = Path(folder); (data / 'piper-runtime').mkdir()
+            data = Path(folder); runtime = data / 'piper-runtime'; (runtime / 'bin').mkdir(parents=True)
+            runner = runtime / 'bin/piper'
             code = next(key for key, value in reader.VOICES.items() if value[2].startswith('managed:'))
+            custom = dict(piper_runner=str(runner), piper_model='/m.onnx', piper_config='/m.onnx.json')
             with patch.object(reader, 'DATA', data), patch('reader.engine_ready', return_value=True):
-                self.assertFalse(voice_is_available(code, {}))                       # missing
-                lock_install.complete(data / 'piper-runtime', 'piper')
+                self.assertFalse(voice_is_available(code, {}))                       # managed, missing
+                self.assertFalse(voice_is_available('piper-custom', custom))         # same runtime as custom Piper
+                lock_install.complete(runtime, 'piper')
                 self.assertTrue(voice_is_available(code, {}))                        # valid
+                self.assertTrue(voice_is_available('piper-custom', custom))
                 with patch.object(lock_install, 'digest', return_value='0' * 64):
                     self.assertFalse(voice_is_available(code, {}))                   # stale
-                # A chunk is not handed to an unverified Piper runtime either.
-                subject = SimpleNamespace(settings=dict(DEFAULTS, voice=code), queue=['next'], fail=Mock(), speech_task=Mock())
+                    self.assertFalse(voice_is_available('piper-custom', custom))
+                    # A chunk is not handed to an unverified Piper runtime either, custom or managed.
+                    for voice, settings in ((code, {}), ('piper-custom', custom)):
+                        subject = SimpleNamespace(settings=dict(DEFAULTS, voice=voice, **settings), queue=['next'],
+                                                  fail=Mock(), speech_task=Mock())
+                        Reader.synthesize_chunk(subject, 'text', data / 'a.wav', data / 'a.txt')
+                        subject.fail.assert_called_once()
+                        self.assertIn('Set up reader runtime', subject.fail.call_args.args[0])
+                        subject.speech_task.assert_not_called()
+                        self.assertEqual(subject.queue, [])
+                # Links and .. are resolved; other folders in the data folder (backups) never run.
+                (data / 'app').mkdir(); (data / 'backups/old/bin').mkdir(parents=True)
+                (data / 'link').symlink_to(runtime / 'bin')
                 with patch.object(lock_install, 'digest', return_value='0' * 64):
-                    Reader.synthesize_chunk(subject, 'text', data / 'a.wav', data / 'a.txt')
-                subject.fail.assert_called_once()
-                self.assertIn('Set up reader runtime', subject.fail.call_args.args[0])
-                subject.speech_task.assert_not_called()
-                self.assertEqual(subject.queue, [])
+                    self.assertFalse(reader.piper_runner_allowed(data / 'app/../piper-runtime/bin/piper'))
+                    self.assertFalse(reader.piper_runner_allowed(data / 'link/piper'))
+                self.assertTrue(reader.piper_runner_allowed(data / 'app/../piper-runtime/bin/piper'))
+                self.assertFalse(reader.piper_runner_allowed(data / 'backups/old/bin/piper'))
+                self.assertTrue(reader.piper_runner_allowed('/usr/bin/piper'))      # your own Piper elsewhere
+
+    def test_japanese_voice_needs_its_dictionary_receipt(self):
+        import lock_install, reader, kokoro_compat
+        code = next(key for key, value in reader.VOICES.items()
+                    if value[1] == 'kokoro' and reader.kokoro_voice_language(value[2]) == 'ja')
+        with patch('reader.importlib.util.find_spec', return_value=object()), patch('reader.model_paths', return_value=[]):
+            with patch.object(lock_install, 'verified', return_value=False):
+                self.assertFalse(voice_is_available(code))
+                kokoro_compat._JAPANESE.clear()
+                with self.assertRaisesRegex(RuntimeError, 'Japanese dictionary needs repair'):
+                    kokoro_compat.japanese_phonemes('日本')
+            with patch.object(lock_install, 'verified', return_value=True):
+                self.assertTrue(voice_is_available(code))
 
     def test_voice_preview_does_not_scan_or_turn_page(self):
         subject = SimpleNamespace(enabled=False, settings=DEFAULTS.copy(), stop_speech=Mock(), pump_pipeline=Mock())

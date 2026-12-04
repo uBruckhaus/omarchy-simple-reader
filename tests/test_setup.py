@@ -216,30 +216,39 @@ class SetupTests(unittest.TestCase):
             self.assertIn('Name=Screen Narrator', text)
 
 
-def fake_runtime(base, lock_dir=None):
-    """A temp HOME layout: data/venv with a fake python that records each start in ran.txt,
-    data/app with lock_install.py and lock-base.txt as setup copies them."""
+def fake_runtime(base):
+    """A temp HOME layout: source/reader (the plugin checkout: lock_install.py, lock-base.txt),
+    data/app with copies of both as setup leaves them, and data/venv with a fake python that
+    records each start in ran.txt. Returns (data, source)."""
     import shutil
     reader = Path(setup.__file__).resolve().parent / 'reader'
+    source = base / 'source'; (source / 'reader').mkdir(parents=True)
     data = base / 'data'; (data / 'venv/bin').mkdir(parents=True); (data / 'app').mkdir(parents=True)
     for name in ('lock_install.py', 'lock-base.txt'):
+        shutil.copy2(reader / name, source / 'reader' / name)
         shutil.copy2(reader / name, data / 'app' / name)
     python = data / 'venv/bin/python'
     python.write_text('#!/bin/sh\necho "$@" >> ' + str(base / 'ran.txt') + '\n')
     python.chmod(0o700)
-    return data
+    return data, source
 
 
-def complete_with_app_lock(data, name='base', prefix=None):
-    """Writes a receipt with the installed copy of lock_install (data/app), as setup leaves it."""
+def complete_with(locks, prefix, name='base'):
+    """Writes a receipt with the lock_install (and locks) in `locks`, as setup does."""
     import subprocess, sys
     subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import lock_install; '
-                    'lock_install.complete(sys.argv[2], sys.argv[3])', str(data / 'app'), str(prefix or data / 'venv'), name],
-                   check=True)
+                    'lock_install.complete(sys.argv[2], sys.argv[3])', str(locks), str(prefix), name], check=True)
+
+
+def change_lock(source):
+    """A plugin update with a new base lock (the copy in data/app stays the old one)."""
+    with (source / 'reader/lock-base.txt').open('a') as lock:
+        lock.write('# changed\n')
 
 
 class ReceiptTests(unittest.TestCase):
-    """The private runtime's Python runs only after its lock receipt is checked."""
+    """The private runtime's Python runs only after its lock receipt is checked against the
+    plugin's current lock."""
 
     def test_receipt_matches_lock_and_runtime_and_is_read_without_links(self):
         import lock_install, os, shutil
@@ -268,6 +277,21 @@ class ReceiptTests(unittest.TestCase):
             lock_install.marker(prefix, 'base').write_text(lock_install.digest('base') + '\n')
             self.assertFalse(lock_install.verified(prefix, 'base'))                 # 0.8.6 format
 
+    def test_installed_reader_checks_against_the_plugin_locks_it_is_given(self):
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as folder:
+            data, source = fake_runtime(Path(folder))
+            complete_with(source / 'reader', data / 'venv')
+            code = ('import sys; sys.path.insert(0, sys.argv[1]); import lock_install; '
+                    'sys.exit(0 if lock_install.verified(sys.argv[2], "base") else 1)')
+            def check(env):
+                return subprocess.run([sys.executable, '-I', '-c', code, str(data / 'app'), str(data / 'venv')],
+                                      env=env).returncode
+            self.assertEqual(check({'SCREEN_NARRATOR_LOCKS': str(source / 'reader')}), 0)
+            change_lock(source)
+            self.assertEqual(check({'SCREEN_NARRATOR_LOCKS': str(source / 'reader')}), 1)   # plugin lock is new
+            self.assertEqual(check({}), 0)        # only the stale app copy would still match
+
     def test_setup_adopts_only_an_old_receipt_of_the_current_lock(self):
         import lock_install
         with tempfile.TemporaryDirectory() as folder:
@@ -283,91 +307,111 @@ class ReceiptTests(unittest.TestCase):
     def test_check_command_exit_codes(self):
         import subprocess
         with tempfile.TemporaryDirectory() as folder:
-            data = fake_runtime(Path(folder))
-            check = ['/usr/bin/python3', '-I', str(data / 'app/lock_install.py'), 'check', str(data / 'venv'), 'base']
+            data, source = fake_runtime(Path(folder))
+            check = ['/usr/bin/python3', '-I', str(source / 'reader/lock_install.py'), 'check', str(data / 'venv'), 'base']
             self.assertEqual(subprocess.run(check, capture_output=True).returncode, 1)          # missing
-            complete_with_app_lock(data)
+            complete_with(source / 'reader', data / 'venv')
             self.assertEqual(subprocess.run(check, capture_output=True).returncode, 0)          # valid
-            with (data / 'app/lock-base.txt').open('a') as lock:
-                lock.write('# changed\n')
+            change_lock(source)
             result = subprocess.run(check, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)                                               # stale
             self.assertIn('Set up reader runtime', result.stderr)
             self.assertEqual(subprocess.run(check[:-1] + ['../base'], capture_output=True).returncode, 2)
 
-    def test_desktop_launcher_runs_the_runtime_only_with_a_current_receipt(self):
-        import os, subprocess
+    def test_desktop_launcher_runs_the_runtime_only_with_a_receipt_for_the_plugin_lock(self):
+        import subprocess
         with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder); data = fake_runtime(home)
+            home = Path(folder); data, source = fake_runtime(home)
+            (source / 'screen-narrator.desktop').write_text('[Desktop Entry]\n')
             tools = home / 'tools'; tools.mkdir()
             notify = tools / 'notify-send'   # records the notification instead of showing one
             notify.write_text('#!/bin/sh\necho "$@" >> ' + str(home / 'notified.txt') + '\n'); notify.chmod(0o700)
             backup = home / 'backup'; backup.mkdir()
-            with patch('setup_backend.Path.home', return_value=home), patch.object(setup, 'DATA', data):
+            with patch('setup_backend.Path.home', return_value=home), patch.object(setup, 'DATA', data), \
+                 patch.object(setup, 'ROOT', source):
                 setup.install_launcher(backup)
             launcher = home / '.local/bin/simple-reader'
-            env = {'PATH': str(tools), 'HOME': str(home)}
             def start():
-                return subprocess.run(['/usr/bin/bash', str(launcher), 'toggle'], env=env, capture_output=True).returncode
-            self.assertEqual(start(), 1)                                             # missing
-            self.assertFalse((home / 'ran.txt').exists())
-            self.assertIn('Set up reader runtime', (home / 'notified.txt').read_text())
-            complete_with_app_lock(data)
-            self.assertEqual(start(), 0)                                             # valid
-            self.assertIn('reader.py toggle', (home / 'ran.txt').read_text())
-            (home / 'ran.txt').unlink()
-            with (data / 'app/lock-base.txt').open('a') as lock:
-                lock.write('# changed\n')
-            self.assertEqual(start(), 1)                                             # stale
-            self.assertFalse((home / 'ran.txt').exists())
-
-    def test_kokoro_launcher_runs_the_runtime_only_with_a_current_receipt(self):
-        import importlib, subprocess, sys
-        sys.path.insert(0, str(Path(setup.__file__).resolve().parent / 'reader'))
-        install_kokoro = importlib.import_module('install_kokoro')
-        with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder); data = fake_runtime(home)
-            source = data / 'app/install_kokoro.py'; source.write_text('')
-            with patch.object(install_kokoro, '__file__', str(source)), patch('install_kokoro.Path.home', return_value=home), \
-                 patch.object(install_kokoro.sys, 'prefix', str(data / 'venv')), \
-                 patch.object(install_kokoro.sys, 'executable', str(data / 'venv/bin/python')):
-                install_kokoro.write_launcher()
-            launcher = home / '.local/bin/kindle-kokoro-tts'
-            def start():
-                return subprocess.run(['/usr/bin/bash', str(launcher), '-m', 'x'], env={'PATH': '/nonexistent'},
+                return subprocess.run(['/usr/bin/bash', str(launcher), 'toggle'], env={'PATH': str(tools), 'HOME': str(home)},
                                       capture_output=True).returncode
             self.assertEqual(start(), 1)                                             # missing
             self.assertFalse((home / 'ran.txt').exists())
-            complete_with_app_lock(data)
+            self.assertIn('Set up reader runtime', (home / 'notified.txt').read_text())
+            complete_with(source / 'reader', data / 'venv')
             self.assertEqual(start(), 0)                                             # valid
-            self.assertIn('kokoro_tts.py -m x', (home / 'ran.txt').read_text())
+            self.assertIn('reader.py toggle', (home / 'ran.txt').read_text())
+            self.assertIn('SCREEN_NARRATOR_LOCKS=' + str(source / 'reader'), launcher.read_text())
+            (home / 'ran.txt').unlink()
+            change_lock(source)                                                      # plugin updated, app copy old
+            self.assertEqual(start(), 1)                                             # stale
+            self.assertFalse((home / 'ran.txt').exists())
 
-    def test_service_condition_checks_the_receipt_before_the_runtime(self):
-        import re, shlex, subprocess
+    def test_setup_removes_the_old_unchecked_kokoro_launcher(self):
         with tempfile.TemporaryDirectory() as folder:
-            base = Path(folder); source = base / 'source'
-            (source / 'reader').mkdir(parents=True); (source / 'reader/reader.py').write_text('x')
+            home = Path(folder); data, source = fake_runtime(home)
+            (source / 'screen-narrator.desktop').write_text('[Desktop Entry]\n')
+            old = home / '.local/bin/kindle-kokoro-tts'; old.parent.mkdir(parents=True)
+            old.write_text('#!' + str(data / 'venv/bin/python') + '\n# Managed by ubruckhaus.simple-reader\nimport runpy\n')
+            backup = home / 'backup'; backup.mkdir()
+            with patch('setup_backend.Path.home', return_value=home), patch.object(setup, 'DATA', data), \
+                 patch.object(setup, 'ROOT', source):
+                setup.install_launcher(backup)                   # also on a backend-only setup
+                self.assertFalse(old.exists())
+                self.assertIn('Managed by ubruckhaus', (backup / 'kindle-kokoro-tts').read_text())
+                old.write_text('#!/bin/sh\necho my own tool\n')  # not ours: kept
+                setup.install_launcher(backup)
+                self.assertTrue(old.exists())
+
+    def test_setup_refuses_a_plugin_path_that_would_need_quoting(self):
+        with patch.object(setup, 'ROOT', Path('/home/u/my plugins/simple-reader')), patch.object(setup, 'run') as run:
+            with self.assertRaisesRegex(RuntimeError, 'Move the plugin'):
+                setup.install('en')
+            run.assert_not_called()
+
+    def test_service_condition_checks_the_receipt_against_the_plugin_lock(self):
+        import shlex, subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder); home = base / 'home'; data, source = fake_runtime(home)
+            (source / 'reader/reader.py').write_text('x')
             unit = base / 'ocrvox.service'
-            with patch.object(setup, 'DATA', base / 'data'), patch.object(setup, 'UNIT', unit), patch.object(setup, 'ROOT', source), \
+            with patch.object(setup, 'DATA', base / 'data2'), patch.object(setup, 'UNIT', unit), patch.object(setup, 'ROOT', source), \
                  patch.object(setup, 'missing_packages', return_value=[]), patch.object(setup, 'runtime_ready', return_value=True), \
                  patch.object(setup, 'report'), patch.object(setup, 'install_launcher'), patch.object(setup, 'run'):
                 setup.install('de', backend_only=True)
+                command = setup.check_command()
+            self.assertIn(str(source / 'reader/lock_install.py'), command)
             override = (base / 'ocrvox.service.d/read-aloud-runtime.conf').read_text()
             for text in (unit.read_text(), override):
-                self.assertIn('ExecCondition=' + setup.CHECK + '\n', text)
+                self.assertIn('ExecCondition=' + command + '\n', text)
                 self.assertLess(text.index('ExecCondition=/'), text.index('ExecStart=%h'))
             self.assertIn('ExecCondition=\nExecCondition=/', override)        # replaces older conditions
-            # The condition itself: skipped (exit 1) without a current receipt, 0 with one.
-            home = base / 'home'; data = fake_runtime(home)
+            self.assertIn('Environment=SCREEN_NARRATOR_LOCKS=' + str(source / 'reader') + '\n', override)
+            # The condition itself: skipped (exit 1) without a receipt for the plugin's lock, 0 with one.
             (home / '.local/share').mkdir(parents=True); (home / '.local/share/kindle-reader').symlink_to(data)
-            command = shlex.split(setup.CHECK.replace('%h', str(home)))
-            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 1)
-            complete_with_app_lock(data)
-            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            argv = shlex.split(command.replace('%h', str(home)))
+            self.assertEqual(subprocess.run(argv, capture_output=True).returncode, 1)
+            complete_with(source / 'reader', data / 'venv')
+            self.assertEqual(subprocess.run(argv, capture_output=True).returncode, 0)
+            change_lock(source)
+            self.assertEqual(subprocess.run(argv, capture_output=True).returncode, 1)
+
+    def test_a_changed_lock_alone_asks_for_setup(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder); source = base / 'source'; data = base / 'data'
+            (source / 'reader').mkdir(parents=True); (data / 'app').mkdir(parents=True)
+            for name, text in (('reader.py', 'code'), ('lock-piper.txt', 'old lock'), ('highlight.qml', 'qml')):
+                (source / 'reader' / name).write_text(text); shutil.copy2(source / 'reader' / name, data / 'app' / name)
+            with patch.object(bridge, 'DATA', data), patch.object(bridge, 'ROOT', source), \
+                 patch.object(bridge, 'runtime_ready', return_value=True), patch.object(bridge, 'missing_packages', return_value=[]):
+                self.assertTrue(bridge.readiness('en')['backend_ready'])
+                (source / 'reader/lock-piper.txt').write_text('new lock')
+                self.assertFalse(bridge.readiness('en')['backend_ready'])
 
     def test_bridge_starts_the_service_only_with_a_current_receipt(self):
+        import lock_install
         with tempfile.TemporaryDirectory() as folder:
-            data = fake_runtime(Path(folder))
+            data, _ = fake_runtime(Path(folder))
             with patch.object(setup, 'DATA', data), patch('bridge.socket.socket') as socket, \
                  patch('bridge.subprocess.run') as start, patch('bridge.time.sleep'):
                 client = socket.return_value.__enter__.return_value
@@ -383,7 +427,6 @@ class ReceiptTests(unittest.TestCase):
                 self.assertIn('Set up reader runtime', state['status'])
                 self.assertFalse(state['enabled'])
                 start.assert_not_called()
-                import lock_install
                 lock_install.complete(data / 'venv', 'base')                       # valid
                 client.connect.side_effect = [ConnectionRefusedError(), None]
                 client.recv.return_value = b'{"enabled":true}\n'
