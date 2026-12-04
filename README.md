@@ -94,16 +94,23 @@ put under the runtime check, see below). Setup runs only when you press **Set up
   that runtime's current receipt (also when chosen as a custom Piper), and a Japanese Kokoro voice is
   offered only with a current Japanese receipt. A plugin update with a new lock therefore stops the
   affected runtime until setup has run. The plugin folder's path may contain only letters, digits and `. _ + - /`
-  (setup refuses others). Entry points written by earlier releases get the check without running setup:
-  when the shell loads the plugin (also right after a plugin update) and before every popup request, the
-  plugin runs `/usr/bin/python3 -I -B <plugin>/setup_backend.py --migrate` (standard library only, starts
-  nothing). Only files carrying this plugin's marker are changed, the old ones backed up with mode 0600:
+  (setup refuses others). Entry points written by earlier releases get the check without running setup.
+  When the shell loads the plugin (also right after a plugin update) the bar widget runs
+  `/usr/bin/python3 -I -B <plugin>/setup_backend.py --migrate` (standard library only, starts nothing),
+  and the popup's helper (`python3 <plugin>/bridge.py`) runs the same `migrate()` in its own process
+  before every request except a paste (which only reads the clipboard). It works while holding setup's
+  lock and reads the files only then; if setup or another migration holds the lock, the popup starts
+  nothing and asks you to try again (during a running setup it only shows the setup's progress). Only
+  plain files of yours carrying this plugin's marker are changed, the old ones backed up with mode 0600:
   a managed `~/.local/bin/simple-reader` (the command of the desktop entry, its actions and your shortcut
   bindings) is rewritten with the check, the old unchecked `~/.local/bin/kindle-kokoro-tts` is removed (the
   reader speaks Kokoro through its own worker), and a managed `ocrvox.service` of any release, also an
-  enabled one, gets the current drop-in, whose `ExecCondition=` and `ExecStart=` replace the unit's;
-  systemd is reloaded and a reader still running without a current receipt is stopped. Until this has
-  worked the popup starts nothing. Files without the marker (your own launchers or units) are left alone.
+  enabled one, gets the current drop-in, whose `ExecCondition=` and `ExecStart=` replace the unit's, and
+  systemd is reloaded. A linked `ocrvox.service.d` or drop-in file is refused. Whenever the base runtime
+  has no current receipt (also after a later update that only changes a lock), each such run stops a running reader,
+  and the popup neither starts the reader nor talks to one that still runs. Until the migration
+  has worked the popup starts nothing. Files without the marker (your own launchers or units) are left
+  alone.
   After updating from 0.8.6 or earlier the popup still asks for setup once: it adds the runtime identity
   to the old receipts (lock SHA256 only) without reinstalling anything. A runtime without a current receipt (for example
   from an older lock) is never upgraded in place or trusted because its modules

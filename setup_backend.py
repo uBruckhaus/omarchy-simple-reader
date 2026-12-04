@@ -10,6 +10,7 @@ import shutil
 import selectors
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -88,15 +89,55 @@ def launcher_text(folder):
             shlex.quote(str(DATA / 'app/reader.py')) + ' "$@"\n')
 
 
+class Busy(RuntimeError):
+    """setup.lock is held: setup or another migration is changing the entry points."""
+
+
+def read_own(path, limit=65536):
+    """The text of a regular file of this user, opened without following a link and without
+    blocking, at most `limit` bytes; None when it does not exist. RuntimeError otherwise (a link,
+    not a regular file, someone else's, too large)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise RuntimeError(f'{path} is not a plain file of yours') from error
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > limit:
+            raise RuntimeError(f'{path} is not a plain file of yours')
+        data = os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise RuntimeError(f'{path} is not a plain file of yours')
+    return data.decode('utf-8')
+
+
+def write_file(path, text, mode):
+    """Replaces `path` atomically (a link at `path` is replaced, not followed)."""
+    fd, temporary = tempfile.mkstemp(prefix='.screen-narrator-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            output.write(text)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 def service_override(folder):
     """(path, current text or None, wanted text) of the managed ocrvox.service drop-in. It
     replaces the start command and the condition of every earlier unit; folder None (a plugin
-    path that cannot be written into a unit) makes the condition always skip the start."""
-    override = UNIT.with_name('ocrvox.service.d') / OVERRIDE
-    try:
-        old = override.read_text()
-    except FileNotFoundError:
-        old = None
+    path that cannot be written into a unit) makes the condition always skip the start.
+    A linked drop-in folder or file, or one that is not this user's plain file, is refused."""
+    drop = UNIT.with_name('ocrvox.service.d')
+    if drop.is_symlink() or (drop.exists() and not drop.is_dir()):
+        raise RuntimeError(f'{drop} is not a plain folder; remove it and run setup again')
+    override = drop / OVERRIDE
+    old = read_own(override)
     # Keep a user-chosen Qwen model folder across upgrades.
     kept = [line for line in (old or '').splitlines()
             if line.startswith('Environment=QWEN_TTS_MODEL_DIR=')][-1:]
@@ -320,82 +361,72 @@ def install_launcher(backup):
 
 
 def own_text(path, markers):
-    """The text of a regular file (not a link) carrying one of `markers`, else None."""
+    """The text of this user's plain file (not a link) carrying one of `markers`, else None."""
     try:
-        if path.is_symlink() or not path.is_file():
-            return None
-        text = path.read_text()
-    except (OSError, UnicodeError):
+        text = read_own(path)
+    except (OSError, RuntimeError, UnicodeError):
         return None
-    return text if any(marker in text for marker in markers) else None
+    return text if text is not None and any(marker in text for marker in markers) else None
 
 
 def migrate():
     """Puts the entry points earlier releases wrote under the receipt check, before anything
-    can start the runtime with them: run by the bar widget when the shell loads the plugin and
-    by the bridge before every request. Only files carrying this plugin's marker change (the
-    old ones backed up, 0600): the ~/.local/bin/simple-reader launcher (target of the desktop
-    entry, its actions and shortcut bindings) is rewritten with the check, the unchecked
-    ~/.local/bin/kindle-kokoro-tts is removed, and a managed ocrvox.service (any release, even
-    enabled) gets the current drop-in, whose ExecCondition= and ExecStart= replace the unit's;
-    systemd is reloaded and a running reader without a current receipt is stopped. Nothing is
-    started. Returns the names of the files changed."""
+    can start the runtime with them: run by the bar widget when the shell loads the plugin
+    (setup_backend.py --migrate) and inside the bridge before every request. Only files
+    carrying this plugin's marker change (the old ones backed up, 0600): the
+    ~/.local/bin/simple-reader launcher (target of the desktop entry, its actions and shortcut
+    bindings) is rewritten with the check, the unchecked ~/.local/bin/kindle-kokoro-tts is
+    removed, and a managed ocrvox.service (any release, even enabled) gets the current drop-in,
+    whose ExecCondition= and ExecStart= replace the unit's, then systemd is reloaded. A reader
+    that runs while its runtime has no current receipt (started by an old definition, or before
+    a lock changed) is stopped. Nothing is started. Everything is read and changed while holding
+    setup.lock; when setup or another migration holds it, Busy is raised. Returns the names of
+    the files changed."""
     home = Path.home()
     launcher = home / '.local/bin/simple-reader'
     kokoro = home / '.local/bin/kindle-kokoro-tts'
-    try:
-        managed_unit = managed_service(UNIT.read_text())  # as setup reads it
-    except (OSError, UnicodeError):
-        managed_unit = False
-    old_launcher = own_text(launcher, (MANAGED,))
-    old_kokoro = own_text(kokoro, KOKORO_LAUNCHER_MARKERS)
-    if not managed_unit and old_launcher is None and old_kokoro is None:
+    if not any(os.path.lexists(path) for path in (UNIT, launcher, kokoro)):
         return []  # nothing of this plugin installed
     try:
         folder = locks()
     except RuntimeError:
         folder = None  # entry points that never start the runtime (setup asks to move the plugin)
     DATA.mkdir(parents=True, exist_ok=True)
-    lock = os.open(DATA / 'setup.lock', os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    lock = os.open(DATA / 'setup.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return []  # setup is writing these files itself; the bridge refuses requests meanwhile
+            raise Busy('Screen Narrator setup or an update of its launchers is running; try again in a moment.')
+        # Read only now: what another setup or migration left is what counts.
+        try:
+            managed_unit = managed_service(read_own(UNIT) or '')
+        except (OSError, RuntimeError, UnicodeError):
+            managed_unit = False  # not a plain file this plugin wrote: left alone, like setup does
+        old_launcher = own_text(launcher, (MANAGED,))
+        old_kokoro = own_text(kokoro, KOKORO_LAUNCHER_MARKERS)
         changed, backup = [], DATA / 'backups' / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '-migrate')
 
-        def keep(path):
+        def keep(name, text):  # the text just read; a backed-up launcher is not runnable (0600)
             backup.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, backup / path.name)
-            os.chmod(backup / path.name, 0o600)  # a backed-up launcher must not stay executable
-
-        def write(path, text, mode):
-            fd, temporary = tempfile.mkstemp(prefix='.screen-narrator-', dir=path.parent)
-            try:
-                with os.fdopen(fd, 'w') as output:
-                    output.write(text)
-                os.chmod(temporary, mode)
-                os.replace(temporary, path)
-            except BaseException:
-                Path(temporary).unlink(missing_ok=True)
-                raise
+            write_file(backup / name, text, 0o600)
 
         wanted = launcher_text(folder)
         if old_launcher is not None and old_launcher != wanted:
-            keep(launcher)
-            write(launcher, wanted, 0o755)
+            keep(launcher.name, old_launcher)
+            write_file(launcher, wanted, 0o755)
             changed.append(launcher.name)
         if old_kokoro is not None:
-            keep(kokoro)
-            kokoro.unlink()
+            keep(kokoro.name, old_kokoro)
+            kokoro.unlink(missing_ok=True)
             changed.append(kokoro.name)
         if managed_unit:
             override, old, text = service_override(folder)
             if old != text:
                 if old is not None:
-                    keep(override)
+                    keep(override.name, old)
                 override.parent.mkdir(parents=True, exist_ok=True)
-                write(override, text, 0o600)
+                write_file(override, text, 0o600)
                 try:
                     subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True, timeout=60,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -404,14 +435,15 @@ def migrate():
                     if old is None:
                         override.unlink(missing_ok=True)
                     else:
-                        write(override, old, 0o600)
+                        write_file(override, old, 0o600)
                     raise
                 changed.append(override.name)
-                # A reader started by the old definition keeps running unchecked: stop it
-                # unless its runtime has a current receipt (stopping an inactive unit does nothing).
-                if not runtime_verified():
-                    subprocess.run(['systemctl', '--user', 'stop', 'ocrvox.service'], check=True, timeout=60,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Whether or not the drop-in changed: a reader whose runtime has no current receipt
+            # does not keep running (stopping a stopped unit does nothing). Checked on every run,
+            # so a failed stop is retried.
+            if not runtime_verified():
+                subprocess.run(['systemctl', '--user', 'stop', 'ocrvox.service'], check=True, timeout=60,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return changed
     finally:
         os.close(lock)
@@ -491,8 +523,8 @@ UMask=0077
         override, old, text = service_override(locks())
         override.parent.mkdir(exist_ok=True)
         if old is not None:
-            shutil.copy2(override, backup / override.name)
-        override.write_text(text)
+            write_file(backup / override.name, old, 0o600)
+        write_file(override, text, 0o600)
         install_launcher(backup)
         if not backend_only:
             report('Installing selected Kokoro voice…', 'voice')

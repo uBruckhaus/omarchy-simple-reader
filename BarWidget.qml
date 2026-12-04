@@ -102,7 +102,7 @@ Ui.BarWidget {
   // them: system Python, standard library only, starts nothing (setup_backend.py migrate()).
   Process {
     id: migration
-    command: ["/usr/bin/python3", "-I", "-B", Qt.resolvedUrl("setup_backend.py").toString().replace(/^file:\/\//, ""), "--migrate"]
+    command: ["/usr/bin/python3", "-I", "-B", decodeURIComponent(Qt.resolvedUrl("setup_backend.py").toString().replace(/^file:\/\//, "")), "--migrate"]
     running: true
   }
 

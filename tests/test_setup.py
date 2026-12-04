@@ -868,10 +868,80 @@ class MigrationTests(unittest.TestCase):
             lock = os.open(data / 'setup.lock', os.O_RDWR | os.O_CREAT, 0o600)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                self.assertEqual(self.migrate(home, data, source, unit), ([], []))
+                with self.assertRaises(setup.Busy):
+                    self.migrate(home, data, source, unit)
             finally:
                 os.close(lock)
             self.assertIn('exec ' + str(data / 'venv/bin/python'), launcher.read_text())
+
+    def test_bridge_fails_closed_while_the_lock_is_held_unless_setup_runs(self):
+        with patch.object(bridge, 'migrate', side_effect=setup.Busy('try again in a moment')), \
+             patch.object(bridge, 'socket_request') as socket_request, patch('bridge.subprocess.Popen') as popen:
+            with patch.object(bridge, 'setup_state', return_value={'busy': False}):
+                for command in ('on', 'toggle', 'status', 'setup'):
+                    with self.assertRaisesRegex(ValueError, 'try again'):
+                        bridge.request({'command': command})
+            # A running setup holds it itself: status answers from the settings file, starts nothing.
+            with patch.object(bridge, 'setup_state', return_value={'busy': True, 'message': 'Installing'}), \
+                 patch.object(bridge, 'readiness', return_value={'backend_ready': False, 'missing_packages': []}):
+                self.assertFalse(bridge.request({'command': 'status'})['enabled'])
+                with self.assertRaisesRegex(ValueError, 'Wait for setup'):
+                    bridge.request({'command': 'on'})
+            socket_request.assert_not_called()
+            popen.assert_not_called()
+
+    def test_a_running_reader_without_a_current_receipt_is_stopped_even_when_the_drop_in_is_current(self):
+        import lock_install, subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder); data, source, launcher, kokoro, unit = self.old_install(home)
+            complete_with(source / 'reader', data / 'venv')
+            self.migrate(home, data, source, unit)                                  # migrated, verified
+            self.assertEqual(self.migrate(home, data, source, unit), ([], []))
+            stop = ['systemctl', '--user', 'stop', 'ocrvox.service']
+            def fail(argv, **kwargs):
+                raise subprocess.CalledProcessError(1, argv)
+            with patch.object(lock_install, 'digest', return_value='0' * 64):     # later lock-only update
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.migrate(home, data, source, unit, systemctl=fail)
+                self.assertEqual(self.migrate(home, data, source, unit), ([], [stop]))  # retried, drop-in unchanged
+                self.assertEqual(self.migrate(home, data, source, unit), ([], [stop]))  # every run until setup
+
+    def test_the_bridge_talks_to_a_running_reader_only_with_a_current_receipt(self):
+        import lock_install
+        with tempfile.TemporaryDirectory() as folder:
+            data, _ = fake_runtime(Path(folder))
+            with patch.object(setup, 'DATA', data), patch('bridge.socket.socket') as socket, patch('bridge.subprocess.run') as start:
+                client = socket.return_value.__enter__.return_value
+                client.recv.return_value = b'{"enabled":true}\n'                    # a reader is listening
+                with self.assertRaisesRegex(ValueError, 'Set up reader runtime'):
+                    bridge.socket_request({'command': 'on'})
+                client.connect.assert_not_called()
+                start.assert_not_called()
+                lock_install.complete(data / 'venv', 'base')
+                self.assertTrue(bridge.socket_request({'command': 'on'})['enabled'])
+                client.connect.assert_called_once()
+
+    def test_a_linked_or_foreign_drop_in_is_refused_and_odd_launchers_are_not_read(self):
+        import os
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder); data, source, launcher, kokoro, unit = self.old_install(home)
+            elsewhere = home / 'elsewhere.d'; elsewhere.mkdir()
+            unit.with_name('ocrvox.service.d').symlink_to(elsewhere)
+            with self.assertRaisesRegex(RuntimeError, 'not a plain folder'):
+                self.migrate(home, data, source, unit)
+            self.assertEqual(list(elsewhere.iterdir()), [])
+            unit.with_name('ocrvox.service.d').unlink(); unit.with_name('ocrvox.service.d').mkdir()
+            target = home / 'conf'; target.write_text(OLD_OVERRIDE)
+            (unit.with_name('ocrvox.service.d') / 'read-aloud-runtime.conf').symlink_to(target)
+            with self.assertRaisesRegex(RuntimeError, 'not a plain file'):
+                self.migrate(home, data, source, unit)
+            self.assertEqual(target.read_text(), OLD_OVERRIDE)
+            # A FIFO where the launcher was is neither read (no blocking) nor replaced.
+            (unit.with_name('ocrvox.service.d') / 'read-aloud-runtime.conf').unlink()
+            launcher.unlink(); os.mkfifo(launcher)
+            changed, _ = self.migrate(home, data, source, unit)
+            self.assertNotIn('simple-reader', changed)
+            self.assertTrue(launcher.is_fifo())
 
     def test_a_plugin_path_that_needs_quoting_gets_entry_points_that_never_start(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -899,7 +969,7 @@ class MigrationTests(unittest.TestCase):
     def test_plugin_load_runs_the_migration_with_the_system_python(self):
         import subprocess
         root = Path(setup.__file__).resolve().parent
-        self.assertIn('["/usr/bin/python3", "-I", "-B", Qt.resolvedUrl("setup_backend.py")', (root / 'BarWidget.qml').read_text())
+        self.assertIn('["/usr/bin/python3", "-I", "-B", decodeURIComponent(Qt.resolvedUrl("setup_backend.py")', (root / 'BarWidget.qml').read_text())
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder); launcher = home / '.local/bin/simple-reader'; launcher.parent.mkdir(parents=True)
             launcher.write_text(OLD_LAUNCHER.format(python='/x/python', reader='/x/reader.py'))

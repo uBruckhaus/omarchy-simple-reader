@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from setup_backend import DATA, ROOT, app_sources, migrate, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
+from setup_backend import DATA, ROOT, Busy, app_sources, migrate, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
 import languages
 import lock_install
 
@@ -76,6 +76,10 @@ def read_clipboard():
 
 def socket_request(payload):
     endpoint = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'kindle-reader/control.sock'
+    # The reader runs the private runtime: it is started, and a reader that already runs (for
+    # example one started before a lock changed) is talked to, only with a current lock receipt.
+    if not runtime_verified():
+        raise ValueError(lock_install.NEEDS_SETUP)
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(8)
         for attempt in range(50):
@@ -84,9 +88,6 @@ def socket_request(payload):
                 break
             except (FileNotFoundError, ConnectionRefusedError):
                 if attempt == 0:
-                    # The service runs the private runtime: only with a current lock receipt.
-                    if not runtime_verified():
-                        raise ValueError(lock_install.NEEDS_SETUP)
                     subprocess.run(['systemctl', '--user', 'start', 'ocrvox.service'], check=True,
                                    timeout=10, stdout=subprocess.DEVNULL)
                 time.sleep(.1)
@@ -127,12 +128,17 @@ def request(payload):
     if not isinstance(command, str) or command not in COMMANDS:
         raise ValueError('Unknown command')
     if command == 'paste':
-        return read_clipboard()
+        return read_clipboard()  # reads the clipboard only; starts and talks to nothing
     # Launchers and the service unit of earlier releases get the receipt check first; until
     # that has worked, nothing here can start the reader.
     try:
         migrate()
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except Busy as error:
+        # Only a running setup may hold the lock here: it writes these files itself, and while
+        # it is busy this bridge answers from the settings file and starts nothing.
+        if not setup_state().get('busy'):
+            raise ValueError(str(error))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         raise ValueError('Screen Narrator could not put its launchers under the runtime check: ' + str(error))
     setup = setup_state()
     if command == 'setup':
