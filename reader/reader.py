@@ -251,7 +251,9 @@ def translator_reachable(endpoint):
     """Whether a loopback translation server listens under this user account (cached 5 s). It
     is not connected to: the socket table shows the listener and its owner, so another account's
     server on that port is never contacted or reported ready (this says nothing about where the
-    server sends the text). HTTPS servers are not probed here; Test translation and reading
+    server sends the text). It only words the readiness status: what is sent later is guarded by
+    online_provider.require_own_peer() on the connected socket, because the listener can change
+    after this look-up. HTTPS servers are not probed here; Test translation and reading
     report their errors."""
     import urllib.parse
     try:

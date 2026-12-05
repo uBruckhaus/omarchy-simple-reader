@@ -149,8 +149,10 @@ put under the runtime check, see below and *Updating*). Setup runs only when you
   *llama-server at 127.0.0.1:8080*), next to ▶ Start, in the translation and provider pages and in the
   tray and running bar icons' tool tips (while the reader service is stopped, right-clicking the bar icon
   opens the popup instead of starting reading directly), always with the warning: the server may pass the text on to other services (for example a cloud model); Screen Narrator cannot check this. A loopback address
-  is contacted without proxies and only after the kernel's socket table shows that the listener
-  belongs to your user account; otherwise nothing is sent (no text, no token). That check keeps another
+  is contacted without proxies, and nothing (no request, no text, no token) is written to the
+  connection until the kernel's socket table shows that the socket at its other end, the one that
+  accepted this very connection, belongs to your user account; otherwise the connection is closed
+  and nothing is sent. That check keeps another
   account's listener from getting the text; it says nothing about where the server sends it. A
   translation server is asked for its model list only when you press **Refresh models**.
 

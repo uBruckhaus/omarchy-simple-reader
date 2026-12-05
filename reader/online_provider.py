@@ -77,9 +77,11 @@ def _socket_rows(proc_net):
 def loopback_owned_by_user(host, port, proc_net='/proc/net', uid=None):
     """True when every socket listening for host:port belongs to this user, and there is one.
 
-    The cheap check before connecting: another local user's listener on that port is never
-    contacted. The kernel's socket table records the owner uid of each socket; wildcard
-    listeners (0.0.0.0, ::) count too."""
+    For the readiness status only (translator_reachable: nothing is sent, nobody is contacted).
+    It is not the guard before sending, because the listener can change between this look-up and
+    a connection: that guard is require_own_peer() on the connected socket (connect_owned).
+    The kernel's socket table records the owner uid of each socket; wildcard listeners
+    (0.0.0.0, ::) count too."""
     uid = os.getuid() if uid is None else uid
     wanted = set(loopback_addresses(host))
     if not wanted:
@@ -91,18 +93,42 @@ def loopback_owned_by_user(host, port, proc_net='/proc/net', uid=None):
     return owners == {uid}
 
 
-def connection_owned_by_user(local, peer, proc_net='/proc/net', uid=None):
-    """True when the server end of this loopback TCP connection belongs to this user.
+def _endpoint(address):
+    """(ip, port) of a socket address (IPv6 scope dropped); an IPv4-mapped IPv6 address counts as
+    its IPv4 address, as in the socket table."""
+    return _unmapped(ipaddress.ip_address(str(address[0]).split('%', 1)[0])), int(address[1])
 
-    local and peer are our socket's (ip, port). The server's row in the socket table has
-    them swapped (its local address is our peer) and records the server socket's owner."""
+
+def peer_owners(sock, proc_net='/proc/net'):
+    """UIDs of the socket at the other end of this CONNECTED loopback TCP socket.
+
+    The server end's row in /proc/net/tcp{,6} has our address pair swapped: its local address is
+    our peer and its remote address is our own address and port. While our socket is open, that
+    exact pair names only the socket the kernel connected us to (an accepted socket, or the
+    pending one before accept, keeps its listener's owner), so the answer is bound to this
+    connection, not to whoever listens on the port before or after. LISTEN rows (another socket)
+    and TIME_WAIT rows (no owner) are skipped; a peer that is not loopback, or our own socket
+    (a TCP self-connect), gives no owners."""
+    ours, theirs = _endpoint(sock.getsockname()), _endpoint(sock.getpeername())
+    if not theirs[0].is_loopback or ours == theirs:
+        return []
+    return [owner for local, remote, state, owner in _socket_rows(proc_net)
+            if state not in ('06', '0A') and local == theirs and remote == ours]
+
+
+def require_own_peer(sock, where, proc_net='/proc/net', uid=None):
+    """Called on the connected socket before a single byte (request line, token, text) is written
+    to it: the other end must be a loopback socket of this user account. Fails closed (nothing
+    sent) when the owner is another account or cannot be found."""
     uid = os.getuid() if uid is None else uid
-    ours = (_unmapped(ipaddress.ip_address(local[0])), local[1])
-    theirs = (_unmapped(ipaddress.ip_address(peer[0])), peer[1])
-    if not theirs[0].is_loopback:
-        return False
-    return any(row_local == theirs and row_remote == ours and state == '01' and owner == uid
-               for row_local, row_remote, state, owner in _socket_rows(proc_net))
+    owners = []
+    for _ in range(5):  # the server end's row appears with the handshake; a short grace
+        owners = peer_owners(sock, proc_net)
+        if owners:
+            break
+        time.sleep(0.01)
+    if not owners or any(owner != uid for owner in owners):
+        raise not_sent(where)
 
 
 def not_sent(where):
@@ -111,8 +137,9 @@ def not_sent(where):
 
 
 def connect_owned(address, timeout, source_address=None):
-    """socket.create_connection for loopback providers: only to loopback IPs, and the
-    connected socket is handed to HTTP only when this user owns the server's end."""
+    """socket.create_connection for loopback providers (http.client calls it from connect(),
+    before anything of the request is written): only to loopback IPs, and the connected socket is
+    handed to HTTP only after require_own_peer() confirmed that its other end is this user's."""
     host, port = address
     error = OSError(f'{host} is not a loopback address')
     for ip in loopback_addresses(host):
@@ -122,15 +149,11 @@ def connect_owned(address, timeout, source_address=None):
             error = failure
             continue
         try:
-            for _ in range(5):  # the server's row appears with the handshake; a short grace
-                if connection_owned_by_user(sock.getsockname()[:2], sock.getpeername()[:2]):
-                    return sock
-                time.sleep(0.01)
+            require_own_peer(sock, f'{host}:{port}')
         except BaseException:
             sock.close()
             raise
-        sock.close()
-        raise not_sent(f'{host}:{port}')
+        return sock
     raise error
 
 
@@ -176,10 +199,10 @@ def api_request(endpoint, path, token, payload=None, limit=32 * 1024 * 1024, tim
     handlers = [NoRedirect()]  # no redirects at all: the checked endpoint is the only one contacted
     if loopback_addresses(url.hostname):
         # Loopback addresses: never through an environment proxy, only to loopback IPs, and only
-        # to a listener of this user account, checked before connecting and again on the
-        # connected socket (this says nothing about where that server sends the text).
-        if not loopback_owned_by_user(url.hostname, endpoint_port(url)):
-            raise not_sent(url.netloc)
+        # over a connection whose other end was checked to be this user's socket: connect_owned()
+        # connects, require_own_peer() checks that connected socket, and only then does http.client
+        # write the request (TLS hello, headers, token, text). This says nothing about where that
+        # server sends the text.
         handlers += [urllib.request.ProxyHandler({}), OwnedHTTPHandler(), OwnedHTTPSHandler()]
     try:
         with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
