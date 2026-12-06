@@ -62,18 +62,22 @@ downloading or selecting a voice.
 
 All managed entry points (`~/.local/bin/simple-reader`, `~/.local/share/applications/simple-reader.desktop`,
 and the `ocrvox.service` drop-in) delegate directly to `<plugin>/launcher.py` (run with system Python
-`/usr/bin/python3 -I`, standard library only). On every invocation `launcher.py` checks the runtime
-receipt against this plugin checkout's current `reader/lock-*.txt` under a shared runtime lock before
-starting or talking to the reader (CLI shortcuts communicate over the Unix socket and never invoke the
-private venv directly). Starting from 0.8.12, updating the plugin updates `launcher.py` and the lock
-files immediately on disk, so receipt verification takes effect at once—before asynchronous migration
-and even while the plugin is disabled.
+`/usr/bin/python3 -I -B`, standard library only). On every invocation `launcher.py` verifies both the
+runtime receipt against this plugin checkout's current `reader/lock-*.txt` and that the installed reader
+files in `~/.local/share/kindle-reader/app/` match this plugin checkout's `reader/` files under a shared
+runtime lock before starting or talking to the reader (CLI shortcuts communicate over the Unix socket and
+never invoke the private venv directly). Any plugin update that changes locks or reader code therefore
+keeps the reader stopped until setup copies the updated code and verifies the runtime—taking effect at
+once on disk, before asynchronous migration and even while the plugin is disabled.
 
-When upgrading from an **earlier pre-0.8.12 release** whose standalone `~/.local/bin/simple-reader` or
-`ocrvox.service` files predate this delegation, Omarchy's plugin updater only replaces files inside the
-plugin folder and has no post-update hook. Run `setup.sh` once (or let the loaded plugin run its
-automatic migration on reload) to replace those legacy entry points with the delegating ones; any
-running reader without a current receipt is stopped by migration.
+Only GitHub installations of **v0.8.6 or earlier** wrote standalone `~/.local/bin/simple-reader` and
+`ocrvox.service` files that did not refer to the plugin folder (marketplace installations never have
+those unchecked entry points). Because Omarchy's plugin updater only replaces files inside the plugin
+folder and has no post-update hook, a shortcut pressed on a v0.8.6-or-earlier install in the window
+before the enabled plugin loads (or while the plugin is disabled, since the shell runs no code of a
+disabled plugin) still runs that older launcher until the enabled plugin loads or `setup.sh` runs.
+Once migration or `setup.sh` runs, those legacy files are replaced by the delegating entry points and
+any running reader without a current receipt or current code is stopped.
 
 ## What setup installs and changes
 
@@ -100,10 +104,12 @@ put under the runtime check, see below and *Updating*). Setup runs only when you
   lock it was installed from and the identity (inode) of its runtime folder. Nothing starts a runtime's
   Python before that receipt is checked with the system Python: read without following links, owned by
   you and writable by no one else, matching this plugin's current lock (`reader/lock-*.txt` in the
-  plugin folder, not the copies in `~/.local/share/kindle-reader/app`) and this runtime folder. The
-  `simple-reader` launcher runs `/usr/bin/python3 -I <plugin>/reader/lock_install.py check …` first
-  and otherwise stops with a notification; `ocrvox.service` has the same check as `ExecCondition=`, so
-  the service is skipped instead of started; the popup starts the service only after the same check
+  plugin folder, not the copies in `~/.local/share/kindle-reader/app`) and this runtime folder.
+  `~/.local/bin/simple-reader` and `~/.local/share/applications/simple-reader.desktop` hand off to
+  `/usr/bin/python3 -I -B <plugin>/launcher.py`, which verifies the receipt and current reader code
+  first and otherwise stops with a notification; `ocrvox.service` has the receipt check as
+  `ExecCondition=` and starts through `<plugin>/launcher.py --service`, so the service is skipped or
+  refused when unverified or outdated; the popup starts the service only after the same check
   and otherwise shows **The reader runtime needs repair: choose Set up reader runtime first.** The
   launcher and the service pass the plugin's lock folder to the reader (`SCREEN_NARRATOR_LOCKS`), so it
   checks its Piper runtime, Japanese dictionary and NLLB-200 translator against the current locks too:
@@ -123,8 +129,9 @@ put under the runtime check, see below and *Updating*). Setup runs only when you
   lock and reads the files only then; if setup or another migration holds the lock, the popup starts
   nothing and asks you to try again (during a running setup it only shows the setup's progress). Only
   plain files of yours carrying this plugin's marker are changed, the old ones backed up with mode 0600:
-  a managed `~/.local/bin/simple-reader` (the command of the desktop entry, its actions and your shortcut
-  bindings) is rewritten with the check, the old unchecked `~/.local/bin/kindle-kokoro-tts` is removed (the
+  a managed `~/.local/bin/simple-reader` and `~/.local/share/applications/simple-reader.desktop`
+  (the desktop entry, its actions and your shortcut bindings) are rewritten to delegate to
+  `<plugin>/launcher.py`, the old unchecked `~/.local/bin/kindle-kokoro-tts` is removed (the
   reader speaks Kokoro through its own worker), and a managed `ocrvox.service` of any release, also an
   enabled one, gets the current drop-in, whose `ExecCondition=` and `ExecStart=` replace the unit's, and
   systemd is reloaded. A linked `ocrvox.service.d` or drop-in file is refused. Whenever the base runtime

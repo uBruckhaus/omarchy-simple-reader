@@ -29,6 +29,9 @@ sys.path.insert(0, str(ROOT / 'reader'))
 import lock_install  # noqa: E402
 import setup_backend as setup  # noqa: E402
 
+# Always check against this plugin checkout's locks, never an inherited env variable.
+lock_install.LOCKS = ROOT / 'reader'
+
 CLI_COMMANDS = frozenset({
     'status', 'on', 'off', 'toggle', 'read', 'pause', 'settings',
     'select-area', 'clear-area', 'quit',
@@ -78,7 +81,7 @@ def _runtime_dir():
 
 
 def run_service():
-    """Verify the current plugin's base lock receipt and exec the reader daemon."""
+    """Verify the current plugin's base lock receipt and installed app code, then exec the daemon."""
     try:
         folder = setup.locks()
     except RuntimeError as error:
@@ -86,7 +89,7 @@ def run_service():
         return 1
     try:
         with _shared_runtime_lock():
-            if not lock_install.verified(setup.DATA / 'venv', 'base'):
+            if not lock_install.verified(setup.DATA / 'venv', 'base') or not setup.app_current():
                 print(lock_install.NEEDS_SETUP, file=sys.stderr)
                 return 1
             python = setup.DATA / 'venv/bin/python'
@@ -102,6 +105,19 @@ def run_service():
         print(str(error), file=sys.stderr)
         return 1
     return 1
+
+
+def _migrate_with_retry():
+    """Run setup.migrate(), briefly retrying if another migration (not full setup) holds setup.lock."""
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            setup.migrate()
+            return
+        except setup.Busy:
+            if setup.setup_state().get('busy') or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 def run_cli(argv):
@@ -120,7 +136,7 @@ def run_cli(argv):
         print(str(error), file=sys.stderr)
         return 1
     try:
-        setup.migrate()
+        _migrate_with_retry()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         msg = 'Screen Narrator could not verify its launchers: ' + str(error)
         _notify(msg)
@@ -128,7 +144,7 @@ def run_cli(argv):
         return 1
     try:
         with _shared_runtime_lock():
-            if not setup.runtime_verified():
+            if not setup.runtime_verified() or not setup.app_current():
                 _notify(lock_install.NEEDS_SETUP)
                 print(lock_install.NEEDS_SETUP, file=sys.stderr)
                 return 1

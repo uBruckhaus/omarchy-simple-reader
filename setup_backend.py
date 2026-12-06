@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'reader'))
 import languages  # noqa: E402  (stdlib only, shared with the reader runtime)
 import lock_install  # noqa: E402
+lock_install.LOCKS = ROOT / 'reader'
 DATA = Path.home() / '.local/share/kindle-reader'
 UNIT = Path.home() / '.config/systemd/user/ocrvox.service'
 PROGRESS = DATA / 'setup-progress.json'
@@ -60,6 +61,41 @@ def app_sources(reader):
                   and not source.name.startswith('test_'))
 
 
+def app_current(data=None, root=None):
+    """Whether every source file in ROOT/reader matches its installed regular user-owned copy in DATA/app."""
+    app = (data or DATA) / 'app'
+    try:
+        sources = app_sources((root or ROOT) / 'reader')
+    except OSError:
+        return False
+    if not sources:
+        return False
+    for source in sources:
+        target = app / source.name
+        try:
+            fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o002:
+                    return False
+                expected = source.read_bytes()
+                if info.st_size != len(expected):
+                    return False
+                chunks = bytearray()
+                while len(chunks) <= len(expected):
+                    part = os.read(fd, 65536)
+                    if not part:
+                        break
+                    chunks.extend(part)
+                if bytes(chunks) != expected:
+                    return False
+            finally:
+                os.close(fd)
+        except OSError:
+            return False
+    return True
+
+
 def locks():
     """This plugin's lock folder, spelled so it needs no quoting in a unit or shell line."""
     folder = str(ROOT / 'reader')
@@ -92,15 +128,15 @@ def launcher_text(folder):
                 'notify-send -a "Screen Narrator" "Screen Narrator" ' +
                 shlex.quote(lock_install.NEEDS_SETUP) + ' 2>/dev/null\nexit 1\n')
     return ('#!/usr/bin/env bash\n' + MANAGED + '\n'
-            'exec ' + lock_install.SYSTEM_PYTHON + ' -I ' + entry + ' "$@"\n')
+            'exec ' + lock_install.SYSTEM_PYTHON + ' -I -B ' + entry + ' "$@"\n')
 
 
 def desktop_text(folder):
     """~/.local/share/applications/simple-reader.desktop rendered to invoke this plugin's
-    launcher.py directly via system Python -I (or /usr/bin/false if the plugin path is unsafe)."""
+    launcher.py directly via system Python -I -B (or /usr/bin/false if the plugin path is unsafe)."""
     template = (ROOT / 'screen-narrator.desktop').read_text()
     entry = plugin_launcher(folder)
-    cmd = (lock_install.SYSTEM_PYTHON + ' -I ' + entry) if entry else '/usr/bin/false'
+    cmd = (lock_install.SYSTEM_PYTHON + ' -I -B ' + entry) if entry else '/usr/bin/false'
     lines = []
     for line in template.splitlines():
         if line.startswith('Exec=@LAUNCHER@'):
@@ -167,7 +203,7 @@ def service_override(folder):
     kept = [line for line in (old or '').splitlines()
             if line.startswith('Environment=QWEN_TTS_MODEL_DIR=')][-1:]
     entry = plugin_launcher(folder)
-    start_cmd = (lock_install.SYSTEM_PYTHON + ' -I ' + entry + ' --service') if entry else '/usr/bin/false'
+    start_cmd = (lock_install.SYSTEM_PYTHON + ' -I -B ' + entry + ' --service') if entry else '/usr/bin/false'
     text = MANAGED + '''
 [Service]
 # Stopping the reader ends its whole cgroup, installers included; 30 s leaves the
@@ -475,9 +511,8 @@ def migrate():
                     raise
                 changed.append(override.name)
             # Whether or not the drop-in changed: a reader whose runtime has no current receipt
-            # does not keep running (stopping a stopped unit does nothing). Checked on every run,
-            # so a failed stop is retried.
-            if not runtime_verified():
+            # or whose installed app files differ from this plugin does not keep running.
+            if not runtime_verified() or not app_current():
                 subprocess.run(['systemctl', '--user', 'stop', 'ocrvox.service'], check=True, timeout=60,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return changed
@@ -554,7 +589,7 @@ After=graphical-session.target
 [Service]
 Type=simple
 ExecCondition=''' + check_command() + '''
-ExecStart=''' + lock_install.SYSTEM_PYTHON + ' -I ' + entry + ''' --service
+ExecStart=''' + lock_install.SYSTEM_PYTHON + ' -I -B ' + entry + ''' --service
 Restart=on-failure
 RestartSec=3
 KillMode=control-group

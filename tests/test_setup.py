@@ -197,7 +197,8 @@ class SetupTests(unittest.TestCase):
 
     def test_startup_waits_for_connect_not_stale_socket_file(self):
         with patch('bridge.socket.socket') as socket, patch('bridge.subprocess.run') as start, patch('bridge.time.sleep'), \
-             patch.object(bridge, 'runtime_verified', return_value=True):
+             patch.object(bridge, 'runtime_verified', return_value=True), \
+             patch.object(bridge, 'app_current', return_value=True):
             client = socket.return_value.__enter__.return_value
             client.connect.side_effect = [ConnectionRefusedError(), None]
             client.recv.return_value = b'{"enabled":false}\n'
@@ -244,6 +245,7 @@ def fake_runtime(base):
     for name in ('lock_install.py', 'lock-base.txt', 'languages.py'):
         shutil.copy2(reader / name, source / 'reader' / name)
         shutil.copy2(reader / name, data / 'app' / name)
+    (source / 'reader/reader.py').write_text('# reader\n')
     (data / 'app/reader.py').write_text('# reader\n')
     python = data / 'venv/bin/python'
     python.write_text('#!/bin/sh\necho "$@" >> ' + str(base / 'ran.txt') + '\n')
@@ -403,8 +405,20 @@ class ReceiptTests(unittest.TestCase):
             self.assertIn(b'"toggle"', received[0])
             self.assertFalse((home / 'ran.txt').exists())
 
-            # Stale lock after plugin update: immediately refused without re-running migrate!
+            # Stale reader code in DATA/app (same lock, updated plugin code): immediately refused!
+            (source / 'reader/reader.py').write_text('# updated security fix\n')
+            self.assertEqual(start_cli(), 1)
+            self.assertEqual(start_service(), 1)
+            self.assertFalse((home / 'ran.txt').exists())
+            (source / 'reader/reader.py').write_text('# reader\n')
+
+            # Inherited SCREEN_NARRATOR_LOCKS cannot redirect lock verification to another folder.
+            fake_locks = home / 'evil-locks'; fake_locks.mkdir()
+            (fake_locks / 'lock-base.txt').write_text((source / 'reader/lock-base.txt').read_text())
             change_lock(source)
+            spoof_env = dict(env, SCREEN_NARRATOR_LOCKS=str(fake_locks))
+            self.assertEqual(subprocess.run(['/usr/bin/python3', '-I', '-B', str(source / 'launcher.py'), '--service'],
+                                            env=spoof_env, capture_output=True).returncode, 1)
             self.assertEqual(start_cli(), 1)
             self.assertEqual(start_service(), 1)
             self.assertFalse((home / 'ran.txt').exists())
@@ -474,8 +488,10 @@ class ReceiptTests(unittest.TestCase):
     def test_bridge_starts_the_service_only_with_a_current_receipt(self):
         import lock_install
         with tempfile.TemporaryDirectory() as folder:
-            data, _ = fake_runtime(Path(folder))
-            with patch.object(setup, 'DATA', data), patch('bridge.socket.socket') as socket, \
+            data, source = fake_runtime(Path(folder))
+            with patch.object(setup, 'DATA', data), patch.object(setup, 'ROOT', source), \
+                 patch.object(bridge, 'DATA', data), patch.object(bridge, 'ROOT', source), \
+                 patch('bridge.socket.socket') as socket, \
                  patch('bridge.subprocess.run') as start, patch('bridge.time.sleep'):
                 client = socket.return_value.__enter__.return_value
                 client.connect.side_effect = ConnectionRefusedError()
@@ -813,7 +829,6 @@ class MigrationTests(unittest.TestCase):
 
     def old_install(self, home):
         data, source = fake_runtime(home)
-        (source / 'reader/reader.py').write_text('x')
         bin_dir = home / '.local/bin'; bin_dir.mkdir(parents=True)
         launcher = bin_dir / 'simple-reader'
         launcher.write_text(OLD_LAUNCHER.format(python=data / 'venv/bin/python', reader=data / 'app/reader.py'))
@@ -850,14 +865,14 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(unit.read_text(), OLD_UNIT)                    # the unit stays, the drop-in overrides it
             text = override.read_text()
             self.assertIn('ExecCondition=\nExecCondition=/usr/bin/python3 -I ' + str(source / 'reader/lock_install.py') + ' check ', text)
-            self.assertIn('ExecStart=\nExecStart=/usr/bin/python3 -I ' + str(source / 'launcher.py') + ' --service', text)
+            self.assertIn('ExecStart=\nExecStart=/usr/bin/python3 -I -B ' + str(source / 'launcher.py') + ' --service', text)
             self.assertFalse(kokoro.exists())
             backups = list((data / 'backups').iterdir())
             self.assertEqual(len(backups), 1)
             for name in ('simple-reader', 'kindle-kokoro-tts'):
                 self.assertEqual((backups[0] / name).stat().st_mode & 0o777, 0o600)    # not runnable
             # The rewritten launcher delegates directly to this plugin's launcher.py.
-            self.assertIn('exec /usr/bin/python3 -I ' + str(source / 'launcher.py') + ' "$@"',
+            self.assertIn('exec /usr/bin/python3 -I -B ' + str(source / 'launcher.py') + ' "$@"',
                           launcher.read_text())
             self.assertEqual(self.start(home, launcher), 1)
             self.assertFalse((home / 'ran.txt').exists())
@@ -867,7 +882,7 @@ class MigrationTests(unittest.TestCase):
             desktop.write_text('[Desktop Entry]\nName=Screen Narrator\nExec=simple-reader settings\nX-Read-Aloud-Managed=true\n')
             changed2, _ = self.migrate(home, data, source, unit)
             self.assertEqual(changed2, ['simple-reader.desktop'])
-            self.assertIn('Exec=/usr/bin/python3 -I ' + str(source / 'launcher.py') + ' settings', desktop.read_text())
+            self.assertIn('Exec=/usr/bin/python3 -I -B ' + str(source / 'launcher.py') + ' settings', desktop.read_text())
             # Verified receipt allows --service to start the runtime.
             complete_with(source / 'reader', data / 'venv')
             import subprocess
@@ -966,21 +981,32 @@ class MigrationTests(unittest.TestCase):
                     self.migrate(home, data, source, unit, systemctl=fail)
                 self.assertEqual(self.migrate(home, data, source, unit), ([], [stop]))  # retried, drop-in unchanged
                 self.assertEqual(self.migrate(home, data, source, unit), ([], [stop]))  # every run until setup
+            # Later code-only update (same lock, changed reader.py): migrate() also stops the old reader!
+            (source / 'reader/reader.py').write_text('# newer reader code\n')
+            self.assertEqual(self.migrate(home, data, source, unit), ([], [stop]))
 
     def test_the_bridge_talks_to_a_running_reader_only_with_a_current_receipt(self):
         import lock_install
         with tempfile.TemporaryDirectory() as folder:
-            data, _ = fake_runtime(Path(folder))
-            with patch.object(setup, 'DATA', data), patch('bridge.socket.socket') as socket, patch('bridge.subprocess.run') as start:
+            data, source = fake_runtime(Path(folder))
+            with patch.object(setup, 'DATA', data), patch.object(setup, 'ROOT', source), \
+                 patch.object(bridge, 'DATA', data), patch.object(bridge, 'ROOT', source), \
+                 patch('bridge.socket.socket') as socket, patch('bridge.subprocess.run') as start:
                 client = socket.return_value.__enter__.return_value
                 client.recv.return_value = b'{"enabled":true}\n'                    # a reader is listening
                 with self.assertRaisesRegex(ValueError, 'Set up reader runtime'):
                     bridge.socket_request({'command': 'on'})
                 client.connect.assert_not_called()
                 start.assert_not_called()
-                lock_install.complete(data / 'venv', 'base')
-                self.assertTrue(bridge.socket_request({'command': 'on'})['enabled'])
-                client.connect.assert_called_once()
+                with patch.object(lock_install, 'LOCKS', source / 'reader'):
+                    lock_install.complete(data / 'venv', 'base')
+                    self.assertTrue(bridge.socket_request({'command': 'on'})['enabled'])
+                    client.connect.assert_called_once()
+                    # Stale installed app code: bridge refuses to talk to the running reader too.
+                    (source / 'reader/reader.py').write_text('# changed code\n')
+                    with self.assertRaisesRegex(ValueError, 'Set up reader runtime'):
+                        bridge.socket_request({'command': 'on'})
+                    self.assertEqual(client.connect.call_count, 1)
 
     def test_a_linked_or_foreign_drop_in_is_refused_and_odd_launchers_are_not_read(self):
         import os

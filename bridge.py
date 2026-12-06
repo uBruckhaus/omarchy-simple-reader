@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from setup_backend import DATA, ROOT, Busy, app_sources, migrate, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
+from setup_backend import DATA, ROOT, Busy, app_current, app_sources, migrate, missing_packages, runtime_ready, runtime_verified, setup_state, setup_pid
 import languages
 import lock_install
 
@@ -77,8 +77,9 @@ def read_clipboard():
 def socket_request(payload):
     endpoint = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'kindle-reader/control.sock'
     # The reader runs the private runtime: it is started, and a reader that already runs (for
-    # example one started before a lock changed) is talked to, only with a current lock receipt.
-    if not runtime_verified():
+    # example one started before a lock or reader code changed) is talked to, only with a current
+    # lock receipt and current installed reader files.
+    if not runtime_verified() or not app_current(DATA, ROOT):
         raise ValueError(lock_install.NEEDS_SETUP)
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(8)
@@ -106,18 +107,7 @@ def socket_request(payload):
 
 
 def readiness(language):
-    app = DATA / 'app'
-    current = True
-    # Every file setup installs, locks included: a changed lock asks for setup too.
-    for source in app_sources(ROOT / 'reader'):
-        try:
-            if source.read_bytes() != (app / source.name).read_bytes():
-                current = False
-                break
-        except OSError:
-            current = False
-            break
-    return dict(backend_ready=runtime_ready() and current,
+    return dict(backend_ready=runtime_ready() and app_current(DATA, ROOT),
                 missing_packages=missing_packages(language))
 
 
