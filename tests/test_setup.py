@@ -135,7 +135,7 @@ class SetupTests(unittest.TestCase):
             backups = list((data / 'backups').iterdir())
             self.assertEqual((backups[0] / 'reader.py').read_text(), 'old runtime')
             self.assertEqual(unit.read_text(), original)
-            self.assertIn('kindle-reader/app/reader.py', (base / 'ocrvox.service.d/read-aloud-runtime.conf').read_text())
+            self.assertIn('launcher.py --service', (base / 'ocrvox.service.d/read-aloud-runtime.conf').read_text())
             calls = [c.args[0] for c in run.call_args_list]
             self.assertIn(['systemctl', '--user', 'daemon-reload'], calls)
             self.assertIn(['systemctl', '--user', 'start', 'ocrvox.service'], calls)
@@ -219,26 +219,32 @@ class SetupTests(unittest.TestCase):
                 setup.install_launcher(backup)
             self.assertEqual((backup / 'simple-reader.desktop').read_text(), 'old entry')
             self.assertEqual((backup / 'simple-reader').read_text(), 'old launcher')
-            self.assertIn('data/app/reader.py', launcher.read_text())
+            self.assertIn('launcher.py "$@"', launcher.read_text())
             self.assertNotIn('Work/KindleReader', launcher.read_text())
             self.assertTrue(launcher.stat().st_mode & 0o100)
             text = desktop.read_text()
-            for command in ('toggle', 'on', 'off'):
-                self.assertIn('Exec=simple-reader ' + command, text)
+            for command in ('settings', 'toggle', 'on', 'off'):
+                self.assertIn('launcher.py ' + command, text)
+            self.assertNotIn('Exec=simple-reader', text)
             self.assertIn('Name=Screen Narrator', text)
 
 
 def fake_runtime(base):
-    """A temp HOME layout: source/reader (the plugin checkout: lock_install.py, lock-base.txt),
-    data/app with copies of both as setup leaves them, and data/venv with a fake python that
-    records each start in ran.txt. Returns (data, source)."""
+    """A temp HOME layout: source/ (the plugin checkout: launcher.py, setup_backend.py,
+    screen-narrator.desktop, reader/lock_install.py, lock-base.txt, languages.py),
+    .local/share/kindle-reader/app with copies as setup leaves them, and venv with a fake python
+    that records each start in ran.txt. Returns (data, source)."""
     import shutil
-    reader = Path(setup.__file__).resolve().parent / 'reader'
+    repo = Path(setup.__file__).resolve().parent
+    reader = repo / 'reader'
     source = base / 'source'; (source / 'reader').mkdir(parents=True)
-    data = base / 'data'; (data / 'venv/bin').mkdir(parents=True); (data / 'app').mkdir(parents=True)
-    for name in ('lock_install.py', 'lock-base.txt'):
+    data = base / '.local/share/kindle-reader'; (data / 'venv/bin').mkdir(parents=True); (data / 'app').mkdir(parents=True)
+    for name in ('launcher.py', 'setup_backend.py', 'screen-narrator.desktop'):
+        shutil.copy2(repo / name, source / name)
+    for name in ('lock_install.py', 'lock-base.txt', 'languages.py'):
         shutil.copy2(reader / name, source / 'reader' / name)
         shutil.copy2(reader / name, data / 'app' / name)
+    (data / 'app/reader.py').write_text('# reader\n')
     python = data / 'venv/bin/python'
     python.write_text('#!/bin/sh\necho "$@" >> ' + str(base / 'ran.txt') + '\n')
     python.chmod(0o700)
@@ -331,10 +337,9 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(subprocess.run(check[:-1] + ['../base'], capture_output=True).returncode, 2)
 
     def test_desktop_launcher_runs_the_runtime_only_with_a_receipt_for_the_plugin_lock(self):
-        import subprocess
+        import fcntl, os, socket, subprocess, threading
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder); data, source = fake_runtime(home)
-            (source / 'screen-narrator.desktop').write_text('[Desktop Entry]\n')
             tools = home / 'tools'; tools.mkdir()
             notify = tools / 'notify-send'   # records the notification instead of showing one
             notify.write_text('#!/bin/sh\necho "$@" >> ' + str(home / 'notified.txt') + '\n'); notify.chmod(0o700)
@@ -343,19 +348,65 @@ class ReceiptTests(unittest.TestCase):
                  patch.object(setup, 'ROOT', source):
                 setup.install_launcher(backup)
             launcher = home / '.local/bin/simple-reader'
-            def start():
-                return subprocess.run(['/usr/bin/bash', str(launcher), 'toggle'], env={'PATH': str(tools), 'HOME': str(home)},
+            self.assertIn(str(source / 'launcher.py'), launcher.read_text())
+            desktop = home / '.local/share/applications/simple-reader.desktop'
+            self.assertIn(str(source / 'launcher.py') + ' toggle', desktop.read_text())
+            runtime_dir = home / 'rt'; (runtime_dir / 'kindle-reader').mkdir(parents=True)
+            env = {'PATH': str(tools), 'HOME': str(home), 'XDG_RUNTIME_DIR': str(runtime_dir)}
+
+            def start_service():
+                return subprocess.run(['/usr/bin/python3', '-I', str(source / 'launcher.py'), '--service'],
+                                      env=env, capture_output=True).returncode
+
+            def start_cli():
+                return subprocess.run(['/usr/bin/bash', str(launcher), 'toggle'], env=env,
                                       capture_output=True).returncode
-            self.assertEqual(start(), 1)                                             # missing
+
+            # Missing receipt: neither CLI nor --service runs the venv.
+            self.assertEqual(start_cli(), 1)
+            self.assertEqual(start_service(), 1)
             self.assertFalse((home / 'ran.txt').exists())
             self.assertIn('Set up reader runtime', (home / 'notified.txt').read_text())
+
+            # Valid receipt: --service execs the venv, and CLI talks over control.sock without execing venv.
             complete_with(source / 'reader', data / 'venv')
-            self.assertEqual(start(), 0)                                             # valid
-            self.assertIn('reader.py toggle', (home / 'ran.txt').read_text())
-            self.assertIn('SCREEN_NARRATOR_LOCKS=' + str(source / 'reader'), launcher.read_text())
+            self.assertEqual(start_service(), 0)
+            self.assertIn('reader.py', (home / 'ran.txt').read_text())
             (home / 'ran.txt').unlink()
-            change_lock(source)                                                      # plugin updated, app copy old
-            self.assertEqual(start(), 1)                                             # stale
+
+            # Held exclusive runtime.lock (setup rebuilding): --service and CLI both fail closed.
+            lock_fd = os.open(data / 'runtime.lock', os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(start_service(), 1)
+                self.assertEqual(start_cli(), 1)
+                self.assertFalse((home / 'ran.txt').exists())
+            finally:
+                os.close(lock_fd)
+
+            # CLI talks to control.sock (stdlib only, never runs venv directly).
+            received = []
+            sock_path = runtime_dir / 'kindle-reader/control.sock'
+            srv = socket.socket(socket.AF_UNIX)
+            srv.bind(str(sock_path))
+            srv.listen(1)
+            def serve_one():
+                conn, _ = srv.accept()
+                with conn:
+                    received.append(conn.recv(4096))
+                    conn.sendall(b'{"enabled":true}\n')
+            t = threading.Thread(target=serve_one, daemon=True); t.start()
+            try:
+                self.assertEqual(start_cli(), 0)
+            finally:
+                t.join(timeout=3); srv.close()
+            self.assertIn(b'"toggle"', received[0])
+            self.assertFalse((home / 'ran.txt').exists())
+
+            # Stale lock after plugin update: immediately refused without re-running migrate!
+            change_lock(source)
+            self.assertEqual(start_cli(), 1)
+            self.assertEqual(start_service(), 1)
             self.assertFalse((home / 'ran.txt').exists())
 
     def test_setup_removes_the_old_unchecked_kokoro_launcher(self):
@@ -395,11 +446,11 @@ class ReceiptTests(unittest.TestCase):
             override = (base / 'ocrvox.service.d/read-aloud-runtime.conf').read_text()
             for text in (unit.read_text(), override):
                 self.assertIn('ExecCondition=' + command + '\n', text)
-                self.assertLess(text.index('ExecCondition=/'), text.index('ExecStart=%h'))
+                self.assertLess(text.index('ExecCondition=/'), text.index('ExecStart=/'))
+                self.assertIn('launcher.py --service\n', text)
             self.assertIn('ExecCondition=\nExecCondition=/', override)        # replaces older conditions
             self.assertIn('Environment=SCREEN_NARRATOR_LOCKS=' + str(source / 'reader') + '\n', override)
             # The condition itself: skipped (exit 1) without a receipt for the plugin's lock, 0 with one.
-            (home / '.local/share').mkdir(parents=True); (home / '.local/share/kindle-reader').symlink_to(data)
             argv = shlex.split(command.replace('%h', str(home)))
             self.assertEqual(subprocess.run(argv, capture_output=True).returncode, 1)
             complete_with(source / 'reader', data / 'venv')
@@ -799,20 +850,30 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(unit.read_text(), OLD_UNIT)                    # the unit stays, the drop-in overrides it
             text = override.read_text()
             self.assertIn('ExecCondition=\nExecCondition=/usr/bin/python3 -I ' + str(source / 'reader/lock_install.py') + ' check ', text)
-            self.assertIn('ExecStart=\nExecStart=%h/', text)
+            self.assertIn('ExecStart=\nExecStart=/usr/bin/python3 -I ' + str(source / 'launcher.py') + ' --service', text)
             self.assertFalse(kokoro.exists())
             backups = list((data / 'backups').iterdir())
             self.assertEqual(len(backups), 1)
             for name in ('simple-reader', 'kindle-kokoro-tts'):
                 self.assertEqual((backups[0] / name).stat().st_mode & 0o777, 0o600)    # not runnable
-            # The rewritten launcher (target of the desktop entry and shortcuts) checks first.
-            self.assertIn('if ! /usr/bin/python3 -I ' + str(source / 'reader/lock_install.py') + ' check ' + str(data / 'venv') + ' base; then',
+            # The rewritten launcher delegates directly to this plugin's launcher.py.
+            self.assertIn('exec /usr/bin/python3 -I ' + str(source / 'launcher.py') + ' "$@"',
                           launcher.read_text())
             self.assertEqual(self.start(home, launcher), 1)
             self.assertFalse((home / 'ran.txt').exists())
+            # Also verify a legacy desktop entry is migrated to invoke launcher.py directly.
+            desktop = home / '.local/share/applications/simple-reader.desktop'
+            desktop.parent.mkdir(parents=True, exist_ok=True)
+            desktop.write_text('[Desktop Entry]\nName=Screen Narrator\nExec=simple-reader settings\nX-Read-Aloud-Managed=true\n')
+            changed2, _ = self.migrate(home, data, source, unit)
+            self.assertEqual(changed2, ['simple-reader.desktop'])
+            self.assertIn('Exec=/usr/bin/python3 -I ' + str(source / 'launcher.py') + ' settings', desktop.read_text())
+            # Verified receipt allows --service to start the runtime.
             complete_with(source / 'reader', data / 'venv')
-            self.assertEqual(self.start(home, launcher), 0)
-            self.assertIn('reader.py toggle', (home / 'ran.txt').read_text())
+            import subprocess
+            self.assertEqual(subprocess.run(['/usr/bin/python3', '-I', str(source / 'launcher.py'), '--service'],
+                                            env={'HOME': str(home), 'PATH': '/usr/bin'}, capture_output=True).returncode, 0)
+            self.assertIn('reader.py', (home / 'ran.txt').read_text())
             # Done once: the next run changes nothing and calls nothing.
             self.assertEqual(self.migrate(home, data, source, unit), ([], []))
 
@@ -995,7 +1056,7 @@ class MigrationTests(unittest.TestCase):
             result = subprocess.run(['/usr/bin/python3', '-I', '-B', str(root / 'setup_backend.py'), '--migrate'],
                                     env={'HOME': str(home), 'PATH': '/nonexistent'}, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('lock_install.py check', launcher.read_text())
+            self.assertIn('launcher.py "$@"', launcher.read_text())
             self.assertFalse((home / '.local/share/kindle-reader/setup-progress.json').exists())
 
     def test_bar_widget_and_docs_do_not_bypass_send_disclosure_or_use_locality_wording(self):

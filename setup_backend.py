@@ -74,19 +74,44 @@ def check_command(folder=None):
             '%h/.local/share/kindle-reader/venv base')
 
 
+def plugin_launcher(folder):
+    """This plugin's stdlib-only launcher.py path, validated by SAFE_PATH, or None."""
+    if not folder:
+        return None
+    path = str(Path(folder).parent / 'launcher.py')
+    return path if SAFE_PATH.fullmatch(path) else None
+
+
 def launcher_text(folder):
-    """~/.local/bin/simple-reader (the command of the desktop entry, its actions and shortcut
-    bindings): the runtime starts only after the receipt check with the system Python against
-    this plugin's lock folder. folder None (a plugin path that would need quoting): never."""
-    check = (lock_install.SYSTEM_PYTHON + ' -I ' + folder + '/lock_install.py check ' +
-             shlex.quote(str(DATA / 'venv')) + ' base') if folder else '/usr/bin/false'
-    return ('#!/usr/bin/env bash\n' + MANAGED + '\n' +
-            ('export SCREEN_NARRATOR_LOCKS=' + folder + '\n' if folder else '') +
-            'if ! ' + check + '; then\n' +
-            '  notify-send -a "Screen Narrator" "Screen Narrator" ' +
-            shlex.quote(lock_install.NEEDS_SETUP) + ' 2>/dev/null\n  exit 1\nfi\nexec ' +
-            shlex.quote(str(DATA / 'venv/bin/python')) + ' ' +
-            shlex.quote(str(DATA / 'app/reader.py')) + ' "$@"\n')
+    """~/.local/bin/simple-reader: thin delegator into this plugin's launcher.py (system Python -I),
+    so every plugin update updates receipt verification immediately on disk without waiting for
+    asynchronous migration and even when the plugin is disabled."""
+    entry = plugin_launcher(folder)
+    if not entry:
+        return ('#!/usr/bin/env bash\n' + MANAGED + '\n'
+                'notify-send -a "Screen Narrator" "Screen Narrator" ' +
+                shlex.quote(lock_install.NEEDS_SETUP) + ' 2>/dev/null\nexit 1\n')
+    return ('#!/usr/bin/env bash\n' + MANAGED + '\n'
+            'exec ' + lock_install.SYSTEM_PYTHON + ' -I ' + entry + ' "$@"\n')
+
+
+def desktop_text(folder):
+    """~/.local/share/applications/simple-reader.desktop rendered to invoke this plugin's
+    launcher.py directly via system Python -I (or /usr/bin/false if the plugin path is unsafe)."""
+    template = (ROOT / 'screen-narrator.desktop').read_text()
+    entry = plugin_launcher(folder)
+    cmd = (lock_install.SYSTEM_PYTHON + ' -I ' + entry) if entry else '/usr/bin/false'
+    lines = []
+    for line in template.splitlines():
+        if line.startswith('Exec=@LAUNCHER@'):
+            rest = line[len('Exec=@LAUNCHER@'):]
+            lines.append('Exec=' + cmd + (rest if entry else ''))
+        elif line.startswith('Exec=simple-reader'):
+            rest = line[len('Exec=simple-reader'):]
+            lines.append('Exec=' + cmd + (rest if entry else ''))
+        else:
+            lines.append(line)
+    return '\n'.join(lines) + '\n'
 
 
 class Busy(RuntimeError):
@@ -141,6 +166,8 @@ def service_override(folder):
     # Keep a user-chosen Qwen model folder across upgrades.
     kept = [line for line in (old or '').splitlines()
             if line.startswith('Environment=QWEN_TTS_MODEL_DIR=')][-1:]
+    entry = plugin_launcher(folder)
+    start_cmd = (lock_install.SYSTEM_PYTHON + ' -I ' + entry + ' --service') if entry else '/usr/bin/false'
     text = MANAGED + '''
 [Service]
 # Stopping the reader ends its whole cgroup, installers included; 30 s leaves the
@@ -151,7 +178,7 @@ TimeoutStopSec=30
 ExecCondition=
 ExecCondition=''' + (check_command(folder) if folder else '/usr/bin/false') + '''
 ExecStart=
-ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
+ExecStart=''' + start_cmd + '''
 Environment=OCRVOX_BAR_WIDGET=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 ''' + ('Environment=SCREEN_NARRATOR_LOCKS=' + folder + '\n' if folder else '')
@@ -335,19 +362,19 @@ def managed_service(text):
 
 
 def install_launcher(backup):
-    """Preserve the desktop ID and command used by existing shortcut bindings."""
-    template = (ROOT / 'screen-narrator.desktop').read_text()
+    """Preserve the desktop ID and command used by existing shortcut bindings, delegating
+    directly into this plugin's launcher.py so updates take effect without migration."""
+    folder = locks()
     launcher = Path.home() / '.local/bin/simple-reader'
     desktop = Path.home() / '.local/share/applications/simple-reader.desktop'
     for path in (launcher, desktop):
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
+        if path.exists() and not path.is_symlink():
             shutil.copy2(path, backup / path.name)
     # The runtime starts only with a receipt for the plugin's current lock; otherwise setup
     # has to repair it. The reader checks its other runtimes against the same locks.
-    launcher.write_text(launcher_text(locks()))
-    launcher.chmod(0o755)
-    desktop.write_text(template)
+    write_file(launcher, launcher_text(folder), 0o755)
+    write_file(desktop, desktop_text(folder), 0o644)
     # Earlier releases wrote ~/.local/bin/kindle-kokoro-tts, which started the runtime's Python
     # unchecked. The reader speaks through its own worker; the launcher is removed (backed up).
     old = Path.home() / '.local/bin/kindle-kokoro-tts'
@@ -385,8 +412,9 @@ def migrate():
     the files changed."""
     home = Path.home()
     launcher = home / '.local/bin/simple-reader'
+    desktop = home / '.local/share/applications/simple-reader.desktop'
     kokoro = home / '.local/bin/kindle-kokoro-tts'
-    if not any(os.path.lexists(path) for path in (UNIT, launcher, kokoro)):
+    if not any(os.path.lexists(path) for path in (UNIT, launcher, desktop, kokoro)):
         return []  # nothing of this plugin installed
     try:
         folder = locks()
@@ -405,6 +433,7 @@ def migrate():
         except (OSError, RuntimeError, UnicodeError):
             managed_unit = False  # not a plain file this plugin wrote: left alone, like setup does
         old_launcher = own_text(launcher, (MANAGED,))
+        old_desktop = own_text(desktop, ('X-Read-Aloud-Managed=true',))
         old_kokoro = own_text(kokoro, KOKORO_LAUNCHER_MARKERS)
         changed, backup = [], DATA / 'backups' / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '-migrate')
 
@@ -417,6 +446,12 @@ def migrate():
             keep(launcher.name, old_launcher)
             write_file(launcher, wanted, 0o755)
             changed.append(launcher.name)
+        if old_desktop is not None and (ROOT / 'screen-narrator.desktop').is_file():
+            wanted_desktop = desktop_text(folder)
+            if old_desktop != wanted_desktop:
+                keep(desktop.name, old_desktop)
+                write_file(desktop, wanted_desktop, 0o644)
+                changed.append(desktop.name)
         if old_kokoro is not None:
             keep(kokoro.name, old_kokoro)
             kokoro.unlink(missing_ok=True)
@@ -482,26 +517,32 @@ def install(language, backend_only=False, engine=None, ocr_language=None, transl
         for name in ('base', 'build', 'nllb', 'japanese'):
             lock_install.adopt(DATA / 'venv', name)
         lock_install.adopt(DATA / 'piper-runtime', 'piper')
-        if not runtime_ready():
-            # The reader runs from this runtime: stop it before the runtime is replaced.
+        rt_lock = os.open(DATA / 'runtime.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(rt_lock, fcntl.LOCK_EX)
+            if not runtime_ready():
+                # The reader runs from this runtime: stop it before the runtime is replaced.
+                run(['systemctl', '--user', 'stop', 'ocrvox.service']) if existing else None
+                lock_install.rebuild(DATA / 'venv', 'base', lambda argv: run(argv, stream=True), getattr(sys, '_base_executable', sys.executable), DATA / 'backups')
+            backup = DATA / 'backups' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+            backup.mkdir(parents=True)
+            report('Updating reader runtime (existing files backed up)…', 'runtime')
+            # Stop the known reader before replacing code, preserving service enablement.
             run(['systemctl', '--user', 'stop', 'ocrvox.service']) if existing else None
-            lock_install.rebuild(DATA / 'venv', 'base', lambda argv: run(argv, stream=True), getattr(sys, '_base_executable', sys.executable), DATA / 'backups')
-        backup = DATA / 'backups' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-        backup.mkdir(parents=True)
-        report('Updating reader runtime (existing files backed up)…', 'runtime')
-        # Stop the known reader before replacing code, preserving service enablement.
-        run(['systemctl', '--user', 'stop', 'ocrvox.service']) if existing else None
-        app = DATA / 'app'
-        app.mkdir(exist_ok=True)
-        for source in app_sources(ROOT / 'reader'):
-            target = app / source.name
-            if target.exists():
-                shutil.copy2(target, backup / source.name)
-            fd, temporary = tempfile.mkstemp(prefix='.app-', dir=app)
-            os.close(fd)
-            shutil.copy2(source, temporary)
-            os.replace(temporary, target)
+            app = DATA / 'app'
+            app.mkdir(exist_ok=True)
+            for source in app_sources(ROOT / 'reader'):
+                target = app / source.name
+                if target.exists():
+                    shutil.copy2(target, backup / source.name)
+                fd, temporary = tempfile.mkstemp(prefix='.app-', dir=app)
+                os.close(fd)
+                shutil.copy2(source, temporary)
+                os.replace(temporary, target)
+        finally:
+            os.close(rt_lock)
         UNIT.parent.mkdir(parents=True, exist_ok=True)
+        entry = plugin_launcher(locks())
         if existing:
             shutil.copy2(UNIT, backup / 'ocrvox.service')
         else:
@@ -513,7 +554,7 @@ After=graphical-session.target
 [Service]
 Type=simple
 ExecCondition=''' + check_command() + '''
-ExecStart=%h/.local/share/kindle-reader/venv/bin/python %h/.local/share/kindle-reader/app/reader.py
+ExecStart=''' + lock_install.SYSTEM_PYTHON + ' -I ' + entry + ''' --service
 Restart=on-failure
 RestartSec=3
 KillMode=control-group

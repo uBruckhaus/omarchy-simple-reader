@@ -60,16 +60,20 @@ downloading or selecting a voice.
 
 ## Updating
 
-Files that an older version wrote (the `~/.local/bin/simple-reader` launcher behind the desktop entry,
-its actions and your shortcut bindings, the old `kindle-kokoro-tts` launcher and the `ocrvox.service`
-definition) can only be replaced once the updated plugin has run: until then they are exactly what the
-older version left. After updating, the updated plugin has to be loaded once: `omarchy plugin update`
-does that itself (it reloads the shell's plugins); after updating any other way, restart the shell
-(`omarchy restart shell`) or run setup once (**Set up now** in the popup, or `setup.sh`). Loading runs
-the migration first (see *What setup installs and changes*). A shortcut pressed in the moment between
-the update and that run, or while the plugin is disabled (the shell runs no code of a disabled plugin,
-service included), still runs the old launcher. A reader that such a start left running without a
-current receipt is stopped by the next migration.
+All managed entry points (`~/.local/bin/simple-reader`, `~/.local/share/applications/simple-reader.desktop`,
+and the `ocrvox.service` drop-in) delegate directly to `<plugin>/launcher.py` (run with system Python
+`/usr/bin/python3 -I`, standard library only). On every invocation `launcher.py` checks the runtime
+receipt against this plugin checkout's current `reader/lock-*.txt` under a shared runtime lock before
+starting or talking to the reader (CLI shortcuts communicate over the Unix socket and never invoke the
+private venv directly). Starting from 0.8.12, updating the plugin updates `launcher.py` and the lock
+files immediately on disk, so receipt verification takes effect at once—before asynchronous migration
+and even while the plugin is disabled.
+
+When upgrading from an **earlier pre-0.8.12 release** whose standalone `~/.local/bin/simple-reader` or
+`ocrvox.service` files predate this delegation, Omarchy's plugin updater only replaces files inside the
+plugin folder and has no post-update hook. Run `setup.sh` once (or let the loaded plugin run its
+automatic migration on reload) to replace those legacy entry points with the delegating ones; any
+running reader without a current receipt is stopped by migration.
 
 ## What setup installs and changes
 

@@ -2,7 +2,7 @@
 Type=Application
 Name=Screen Narrator
 Comment=Read screen text and Kindle pages aloud
-Exec=simple-reader settings
+Exec=@LAUNCHER@ settings
 Icon=audio-headphones
 Terminal=false
 Categories=Accessibility;Utility;
@@ -11,12 +11,12 @@ X-Read-Aloud-Managed=true
 
 [Desktop Action ToggleReading]
 Name=Start / stop reading
-Exec=simple-reader toggle
+Exec=@LAUNCHER@ toggle
 
 [Desktop Action StartReading]
 Name=Start reading
-Exec=simple-reader on
+Exec=@LAUNCHER@ on
 
 [Desktop Action StopReading]
 Name=Stop reading
-Exec=simple-reader off
+Exec=@LAUNCHER@ off
