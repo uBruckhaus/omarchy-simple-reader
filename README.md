@@ -70,14 +70,20 @@ never invoke the private venv directly). Any plugin update that changes locks or
 keeps the reader stopped until setup copies the updated code and verifies the runtime—taking effect at
 once on disk, before asynchronous migration and even while the plugin is disabled.
 
-Only GitHub installations of **v0.8.6 or earlier** wrote standalone `~/.local/bin/simple-reader` and
-`ocrvox.service` files that did not refer to the plugin folder (marketplace installations never have
-those unchecked entry points). Because Omarchy's plugin updater only replaces files inside the plugin
-folder and has no post-update hook, a shortcut pressed on a v0.8.6-or-earlier install in the window
-before the enabled plugin loads (or while the plugin is disabled, since the shell runs no code of a
-disabled plugin) still runs that older launcher until the enabled plugin loads or `setup.sh` runs.
-Once migration or `setup.sh` runs, those legacy files are replaced by the delegating entry points and
-any running reader without a current receipt or current code is stopped.
+Setup in **v0.8.6 and earlier** (this includes the marketplace listing up to v0.6.1, not only GitHub
+installations) wrote entry points that start the private runtime directly, without the check:
+`~/.local/bin/simple-reader` (target of the desktop entry, its actions and your shortcut bindings) and
+`ocrvox.service` with its drop-in, both running `~/.local/share/kindle-reader/venv/bin/python
+~/.local/share/kindle-reader/app/reader.py`. Only installations where setup ran have them.
+Omarchy's plugin updater only replaces files inside the plugin folder and runs no plugin code during an
+update (there is no post-update hook), and the shell runs no code of a disabled plugin. So after
+updating from such a release, a shortcut pressed or `ocrvox.service` started before the enabled plugin
+has loaded, or while the plugin is disabled, still starts the old runtime without the check. This
+lasts until the migration that the enabled plugin starts when it loads has finished, or `setup.sh` has
+run. The plugin cannot close this gap itself, because none of its code runs before then.
+Once migration or `setup.sh` has run, the launcher and desktop entry delegate to `launcher.py`, the
+service's drop-in replaces its `ExecStart=` and adds the check, and any running reader without a
+current receipt or current code is stopped.
 
 ## What setup installs and changes
 
@@ -139,8 +145,8 @@ put under the runtime check, see below and *Updating*). Setup runs only when you
   and the popup neither starts the reader nor talks to one that still runs. Until the migration
   has worked the popup starts nothing. Files without the marker (your own launchers or units) are left
   alone.
-  After updating from 0.8.6 or earlier the popup still asks for setup once: it adds the runtime identity
-  to the old receipts (lock SHA256 only) without reinstalling anything. A runtime without a current receipt (for example
+  If the runtime has receipts from an earlier release that hold only the lock's SHA256, the popup still
+  asks for setup once: it adds the runtime identity to them without reinstalling anything. A runtime without a current receipt (for example
   from an older lock) is never upgraded in place or trusted because its modules
   import: setup moves it aside, makes a new one with the system Python's `venv` module (interpreter and
   `pip` from the Arch `python` package), installs the lock into it and then deletes the old one (or puts
